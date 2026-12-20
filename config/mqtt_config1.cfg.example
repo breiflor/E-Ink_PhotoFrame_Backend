@@ -1,6 +1,7 @@
 {
-  "broker": "your-mqtt-broker.example.com",
-  "port": 8883,
-  "user": "your-mqtt-username",
-  "password": "your-mqtt-password"
+  "broker": "mosquitto",
+  "port": 1883,
+  "tls": false,
+  "user": "backend_user",
+  "password": "change_me_strong_password"
 }

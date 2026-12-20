@@ -140,6 +140,12 @@ venv.bak/
 /site
 /storage
 /eink_panel_storage
+/sync_folder
+/config/mqtt_config1.cfg
+/mosquitto/config/passwd
+/mosquitto/certs/
+/mosquitto/data/
+/mosquitto/log/
 
 # mypy
 .mypy_cache/

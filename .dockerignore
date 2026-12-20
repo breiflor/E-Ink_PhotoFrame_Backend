@@ -11,3 +11,6 @@ eink_panel_storage
 sync_folder
 *.md
 run_tests.sh
+docker-compose.yml
+mosquitto
+

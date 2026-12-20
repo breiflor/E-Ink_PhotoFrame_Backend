@@ -1,0 +1,27 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: eink-mosquitto
+    restart: unless-stopped
+    ports:
+      # Only expose TLS MQTT (8883) to the host/internet; port 1883 stays private to the Docker network
+      - "8883:8883"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/config/passwd:/mosquitto/config/passwd:ro
+      # Place or mount Synology DSM Let's Encrypt certs (fullchain.pem, privkey.pem) for bsave.synology.me
+      - ./mosquitto/certs:/mosquitto/certs:ro
+      - ./mosquitto/data:/mosquitto/data
+      - ./mosquitto/log:/mosquitto/log
+
+  photoframe-backend:
+    build: .
+    container_name: eink-photoframe-backend
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    volumes:
+      - ./config:/app/config
+      - ./storage:/app/storage
+      - ./eink_panel_storage:/app/eink_panel_storage
+      - ./sync_folder:/app/sync_folder

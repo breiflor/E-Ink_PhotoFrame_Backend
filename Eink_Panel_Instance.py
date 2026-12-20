@@ -30,7 +30,12 @@ class Eink_Panel:
         self.image = self.load_next_image()
         self.client.on_connect = self.on_connect
         self.client.username_pw_set(mqtt_data["user"], mqtt_data["password"])
-        self.client.tls_set(tls_version=ssl.PROTOCOL_TLSv1_2)
+        if mqtt_data.get("tls", True):
+            ca_certs = mqtt_data.get("ca_certs")
+            if ca_certs:
+                self.client.tls_set(ca_certs=ca_certs, tls_version=ssl.PROTOCOL_TLSv1_2)
+            else:
+                self.client.tls_set(tls_version=ssl.PROTOCOL_TLSv1_2)
         self.client.connect(mqtt_data["broker"], mqtt_data["port"])
         self.client.loop_forever()
 

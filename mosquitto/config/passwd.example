@@ -1,0 +1,9 @@
+# Do NOT put plaintext passwords here directly — generate mosquitto/config/passwd using mosquitto_passwd:
+#
+#   docker run --rm -v "$PWD/mosquitto/config:/mosquitto/config" eclipse-mosquitto:2 \
+#     mosquitto_passwd -b -c /mosquitto/config/passwd backend_user 'change_me_backend_password'
+#
+#   docker run --rm -v "$PWD/mosquitto/config:/mosquitto/config" eclipse-mosquitto:2 \
+#     mosquitto_passwd -b /mosquitto/config/passwd eink_frame_1 'change_me_frame_password'
+#
+# Make sure mosquitto/config/passwd is readable by UID 1883 inside the container.

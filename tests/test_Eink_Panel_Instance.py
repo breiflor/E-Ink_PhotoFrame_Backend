@@ -192,3 +192,46 @@ def test_serialize(mock_load_image, temp_env):
     assert panel.serialize(arr_2d) == "10356204"
 
     assert panel.serialize([0x01, 0xAB, 0xCD]) == "01ABCD"
+
+@patch('Eink_Panel_Instance.Eink_Panel.load_next_image')
+def test_tls_config_options(mock_load_image, temp_env):
+    import ssl
+    mock_load_image.return_value = ""
+    panel_config, mqtt_config = temp_env
+    mock_mqtt.loop_forever = MagicMock()
+
+    # 1. Default (no "tls" key) -> TLS enabled with system CA
+    mock_mqtt.tls_set.reset_mock()
+    Eink_Panel(configfile=str(panel_config), mqtt_settings=str(mqtt_config))
+    mock_mqtt.tls_set.assert_called_once_with(tls_version=ssl.PROTOCOL_TLSv1_2)
+
+    # 2. Explicit "tls": false (internal Docker bridge) -> tls_set not called
+    mock_mqtt.tls_set.reset_mock()
+    with open(mqtt_config, "w") as f:
+        json.dump({
+            "user": "test_user",
+            "password": "test_password",
+            "broker": "mosquitto",
+            "port": 1883,
+            "tls": False,
+        }, f)
+    Eink_Panel(configfile=str(panel_config), mqtt_settings=str(mqtt_config))
+    mock_mqtt.tls_set.assert_not_called()
+
+    # 3. Custom ca_certs -> tls_set called with ca_certs
+    mock_mqtt.tls_set.reset_mock()
+    with open(mqtt_config, "w") as f:
+        json.dump({
+            "user": "test_user",
+            "password": "test_password",
+            "broker": "bsave.synology.me",
+            "port": 8883,
+            "tls": True,
+            "ca_certs": "/app/certs/ca.crt",
+        }, f)
+    Eink_Panel(configfile=str(panel_config), mqtt_settings=str(mqtt_config))
+    mock_mqtt.tls_set.assert_called_once_with(
+        ca_certs="/app/certs/ca.crt",
+        tls_version=ssl.PROTOCOL_TLSv1_2,
+    )
+
