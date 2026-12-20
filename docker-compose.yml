@@ -4,8 +4,9 @@ services:
     container_name: eink-mosquitto
     restart: unless-stopped
     ports:
-      # Only expose TLS MQTT (8883) to the host/internet; port 1883 stays private to the Docker network
-      - "8883:8883"
+      # Expose TLS MQTT on non-standard port 9994 (mapped to Mosquitto TLS listener 8883);
+      # plain port 1883 stays private to the Docker network
+      - "9994:8883"
     volumes:
       - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/config/passwd:/mosquitto/config/passwd:ro
