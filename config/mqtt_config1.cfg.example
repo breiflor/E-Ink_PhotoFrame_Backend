@@ -1,0 +1,6 @@
+{
+  "broker": "your-mqtt-broker.example.com",
+  "port": 8883,
+  "user": "your-mqtt-username",
+  "password": "your-mqtt-password"
+}

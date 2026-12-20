@@ -1,26 +1,24 @@
-FROM ubuntu:22.04
+FROM python:3.10-slim
 
-# Install Git
-RUN apt-get update -y && \
-    apt-get install -y git libglib2.0-0 libsm6 libxrender1 libxext6 libgl1-mesa-glx nano
+WORKDIR /app
 
-RUN git clone https://github.com/breiflor/E-Ink_PhotoFrame_Backend
+ENV PYTHONUNBUFFERED=1
 
-WORKDIR E-Ink_PhotoFrame_Backend
-#install requirements
-RUN apt-get update -y && \
-    apt-get install -y python3 python3-pip && \
-    pip3 install --upgrade pip  && \
-    pip3 install -r requirements.txt
+# Minimal runtime dependency required by opencv-python-headless
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libglib2.0-0 && \
+    rm -rf /var/lib/apt/lists/*
 
-#include working dirs
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
-#open ports
-EXPOSE 1883 8883
+COPY . .
 
-ENV CONFIG_PATH=/E-Ink_PhotoFrame_Backend/config
-ENV STORAGE_PATH=/E-Ink_PhotoFrame_Backend/storage
-ENV PANEL_PATH=/E-Ink_PhotoFrame_Backend/panels
+# Runtime directories (mount host volumes here for persistence and configuration):
+#   /app/config             - JSON configs and mqtt_config1.cfg
+#   /app/storage            - Processed PNG and CSV image files
+#   /app/eink_panel_storage - Per-panel state JSON files
+#   /app/sync_folder        - Source photos synced by ImageHandler
+RUN mkdir -p storage eink_panel_storage sync_folder
 
-#execute script
 CMD ["python3", "Configurator.py"]

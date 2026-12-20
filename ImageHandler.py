@@ -71,6 +71,7 @@ class ImageHandler:
 
     def sync_images(self):
         self.scan_for_images()
+        Path(self.config["sync_folder"]).mkdir(parents=True, exist_ok=True)
         for asset in Path(self.config["sync_folder"]).absolute().iterdir():
             if asset.name.strip(asset.suffix)+".png" in self.images:
                 self.images.remove(asset.name.strip(asset.suffix)+".png") # remove to see what is left

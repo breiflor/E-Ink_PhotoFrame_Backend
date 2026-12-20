@@ -109,13 +109,26 @@ def test_calculate_panel_array(temp_env):
     processor.width = 10
     processor.height = 10
 
-    # Create empty panel
+    # Create empty panel (panel[color][col][row])
     panel = [np.zeros((10, 10)) for _ in range(7)]
 
-    # Set a pixel for color 1
+    # Even pixel (col 0, row 0) = color 1, odd pixel (col 1, row 0) = color 0 -> (1 << 4) | 0 = 0x10
     panel[1][0][0] = 1
+    # Even pixel (col 2, row 0) = color 3, odd pixel (col 3, row 0) = color 5 -> (3 << 4) | 5 = 0x35
+    panel[3][2][0] = 1
+    panel[5][3][0] = 1
+    # Even pixel (col 8, row 2) = color 6, odd pixel (col 9, row 2) = color 2 -> (6 << 4) | 2 = 0x62
+    panel[6][8][2] = 1
+    panel[2][9][2] = 1
+    # Even pixel (col 4, row 4) = color 0, odd pixel (col 5, row 4) = color 4 -> (0 << 4) | 4 = 0x04
+    panel[4][5][4] = 1
 
     byte_image = processor.calculate_panel_array(panel)
 
     assert byte_image.shape == (10, 5) # 10x(10/2)
     assert byte_image.dtype == np.uint8
+    assert byte_image[0, 0] == ((1 << 4) | 0)
+    assert byte_image[0, 1] == ((3 << 4) | 5)
+    assert byte_image[2, 4] == ((6 << 4) | 2)
+    assert byte_image[4, 2] == ((0 << 4) | 4)
+    assert byte_image[1, 0] == 0x00

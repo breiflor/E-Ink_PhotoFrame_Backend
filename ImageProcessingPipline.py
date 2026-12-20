@@ -171,12 +171,12 @@ class ImageProcessingPipline:
         for ir in range(self.height):
             for ic in range(int(self.width/2)):
                 entry = 0
-                for i in range(len(panel)): #LSB
-                    if panel[i][ic*2][ir] > 0:
-                        entry += i
-                    if panel[i][ic*2+1][ir] > 0: #MSB
-                        entry += (i*16) #Bitshift by 4 ;)
-                arr[ir][ic]= entry
+                for i in range(len(panel)):
+                    if panel[i][ic*2][ir] > 0: # HIGH nibble (even pixel)
+                        entry |= (i << 4)
+                    if panel[i][ic*2+1][ir] > 0: # LOW nibble (odd pixel)
+                        entry |= i
+                arr[ir][ic] = entry
         print(arr)
         return arr
 

@@ -1,0 +1,13 @@
+.git
+.github
+tests
+__pycache__
+**/__pycache__
+*.pyc
+**/*.pyc
+.pytest_cache
+storage
+eink_panel_storage
+sync_folder
+*.md
+run_tests.sh

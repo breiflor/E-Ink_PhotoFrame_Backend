@@ -1,4 +1,5 @@
 import json
+import numpy as np
 import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -94,9 +95,11 @@ def test_callback_reset(mock_load_image, temp_env):
 
 @patch('Eink_Panel_Instance.Eink_Panel.load_next_image')
 def test_img_request(mock_load_image, temp_env):
-    mock_load_image.return_value = "mocked_image_data" * 1000 # Make sure it's long enough
+    full_image = bytes(i % 251 for i in range(192000)).hex().upper()
+    mock_load_image.return_value = full_image
     panel_config, mqtt_config = temp_env
     mock_mqtt.loop_forever = MagicMock()
+    mock_mqtt.publish.reset_mock()
 
     panel = Eink_Panel(configfile=str(panel_config), mqtt_settings=str(mqtt_config))
     panel.state = "WAIT"
@@ -105,28 +108,66 @@ def test_img_request(mock_load_image, temp_env):
     panel.img_request()
 
     assert panel.state == "SENT SECTION 1"
-    mock_mqtt.publish.assert_called()
+    mock_mqtt.publish.assert_called_once()
+    topic, payload = mock_mqtt.publish.call_args.args
+    assert topic == "Eink_frame/panel1/send_image"
+    assert mock_mqtt.publish.call_args.kwargs.get("qos") == 1
+    assert payload.startswith('{"part": 1, "img": "')
+    parsed = json.loads(payload)
+    assert parsed["part"] == 1
+    assert len(parsed["img"]) == 48000
+    assert parsed["img"] == full_image[:48000]
 
 @patch('Eink_Panel_Instance.Eink_Panel.load_next_image')
 def test_send_image_sequence(mock_load_image, temp_env):
-    mock_load_image.return_value = "mocked_image_data" * 1000
+    full_image = bytes(i % 251 for i in range(192000)).hex().upper()
+    assert len(full_image) == 384000
+    mock_load_image.return_value = full_image
     panel_config, mqtt_config = temp_env
     mock_mqtt.loop_forever = MagicMock()
+    mock_mqtt.publish.reset_mock()
 
     panel = Eink_Panel(configfile=str(panel_config), mqtt_settings=str(mqtt_config))
-
-    # Step 1
-    panel.state = "SENT SECTION 1"
-    panel.send_image("1")
-    assert panel.state == "SENT SECTION 2"
-
-    # Step 8 to 9
-    panel.state = "SENT SECTION 8"
     panel.next_image_name = "img1"
+
+    # Trigger part 1 via img_request
+    panel.img_request()
+    assert panel.state == "SENT SECTION 1"
+
+    # Acknowledge parts 1..7 to trigger sections 2..8
+    for part_num in range(1, 8):
+        panel.send_image(str(part_num))
+        assert panel.state == f"SENT SECTION {part_num + 1}"
+
+    # Acknowledge part 8 to trigger part 9 (status/refresh metadata)
     panel.send_image("8")
     assert panel.state == "Update Status Infos"
 
-    # Update Status Infos
+    # Verify all 8 image chunks + part 9 metadata message
+    assert len(mock_mqtt.publish.call_args_list) == 9
+    received_chunks = []
+    for part_num, call in enumerate(mock_mqtt.publish.call_args_list[:8], start=1):
+        topic, payload = call.args
+        assert topic == "Eink_frame/panel1/send_image"
+        assert call.kwargs.get("qos") == 1
+        assert payload.startswith(f'{{"part": {part_num}, "img": "')
+        parsed = json.loads(payload)
+        assert parsed["part"] == part_num
+        assert len(parsed["img"]) == 48000
+        received_chunks.append(parsed["img"])
+
+    reconstructed = "".join(received_chunks)
+    assert len(reconstructed) == 384000
+    assert reconstructed == full_image
+
+    # Verify part 9 payload
+    part9_call = mock_mqtt.publish.call_args_list[8]
+    assert part9_call.args[0] == "Eink_frame/panel1/send_image"
+    assert part9_call.kwargs.get("qos") == 1
+    part9_payload = json.loads(part9_call.args[1])
+    assert part9_payload == {"part": 9, "refresh": 60, "image_name": "img1"}
+
+    # Acknowledge part 9 to complete transfer and update config
     panel.send_image("9")
     assert panel.state == "WAIT"
     assert panel.last_update is not None
@@ -135,3 +176,19 @@ def test_send_image_sequence(mock_load_image, temp_env):
     with open(panel_config, "r") as f:
         data = json.load(f)
         assert data["current_image"] == "img1"
+
+@patch('Eink_Panel_Instance.Eink_Panel.load_next_image')
+def test_serialize(mock_load_image, temp_env):
+    mock_load_image.return_value = ""
+    panel_config, mqtt_config = temp_env
+    mock_mqtt.loop_forever = MagicMock()
+
+    panel = Eink_Panel(configfile=str(panel_config), mqtt_settings=str(mqtt_config))
+
+    arr_1d = np.array([0x00, 0x0F, 0x14, 0xFF], dtype=np.uint8)
+    assert panel.serialize(arr_1d) == "000F14FF"
+
+    arr_2d = np.array([[0x10, 0x35], [0x62, 0x04]], dtype=np.uint8)
+    assert panel.serialize(arr_2d) == "10356204"
+
+    assert panel.serialize([0x01, 0xAB, 0xCD]) == "01ABCD"
