@@ -280,6 +280,7 @@ class SynologySyncService:
                 fit_mode = panel["fit_mode"]
                 crop_box = None
 
+            global_adj = self.db.get_image_adjustments()
             render_params = RenderParams(
                 orientation=panel["orientation"],
                 fit_mode=fit_mode,
@@ -287,6 +288,10 @@ class SynologySyncService:
                 rotation_deg=0,
                 crop_box=crop_box,
                 palette_rgb=palette,
+                brightness=global_adj["brightness"],
+                contrast=global_adj["contrast"],
+                saturation=global_adj["saturation"],
+                gamma=global_adj["gamma"],
             )
             try:
                 await asyncio.to_thread(

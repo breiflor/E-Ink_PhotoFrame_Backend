@@ -24,6 +24,10 @@ class RenderCandidate:
     rotation_deg: int = 0
     fit_mode: str = "crop"
     crop_box: dict[str, float] | None = None
+    brightness: float = 1.0
+    contrast: float = 1.0
+    saturation: float = 1.0
+    gamma: float = 1.0
     clear_next_override: bool = False
     # Backwards-friendly accessor for tests/callers inspecting manual photos
     photo: dict[str, Any] | None = None
@@ -64,6 +68,10 @@ class ManualQueueSource:
             rotation_deg=int(photo.get("rotation_deg") or 0),
             fit_mode=panel.get("fit_mode") or "crop",
             crop_box=crop_box,
+            brightness=float(photo.get("brightness", 1.0)),
+            contrast=float(photo.get("contrast", 1.0)),
+            saturation=float(photo.get("saturation", 1.0)),
+            gamma=float(photo.get("gamma", 1.0)),
             clear_next_override=clear_next_override,
             photo=photo,
         )

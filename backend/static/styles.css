@@ -551,6 +551,29 @@ th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-
   -webkit-overflow-scrolling: touch;
 }
 
+/* Tone & Brightness Sliders */
+.tone-sliders {
+  margin-top: 0.85rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.slider-row {
+  display: grid;
+  grid-template-columns: 122px 1fr 40px;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.85rem;
+}
+.slider-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  margin: 0;
+}
+
 /* Login & Toasts */
 .login-overlay {
   position: fixed;

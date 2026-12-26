@@ -68,6 +68,10 @@ class PhotoUpdateRequest(BaseModel):
     crop_portrait: CropBoxModel | None = None
     clear_crop_landscape: bool = False
     clear_crop_portrait: bool = False
+    brightness: float | None = Field(default=None, ge=0.4, le=2.2)
+    contrast: float | None = Field(default=None, ge=0.4, le=2.2)
+    saturation: float | None = Field(default=None, ge=0.0, le=2.5)
+    gamma: float | None = Field(default=None, ge=0.4, le=2.5)
 
     @field_validator("rotation_deg")
     @classmethod
@@ -139,11 +143,20 @@ class QueueReorderRequest(BaseModel):
     photo_ids: list[str]
 
 
+class ImageAdjustmentsModel(BaseModel):
+    brightness: float = Field(default=1.0, ge=0.4, le=2.2)
+    contrast: float = Field(default=1.0, ge=0.4, le=2.2)
+    saturation: float = Field(default=1.0, ge=0.0, le=2.5)
+    gamma: float = Field(default=1.0, ge=0.4, le=2.5)
+
+
 class SettingsUpdateRequest(BaseModel):
     timezone: str | None = None
     palette_rgb: dict[str, list[int]] | None = None
     reset_palette: bool = False
     synology_sync_time: str | None = None
+    image_adjustments: ImageAdjustmentsModel | None = None
+    reset_image_adjustments: bool = False
 
     @field_validator("synology_sync_time")
     @classmethod
@@ -376,6 +389,10 @@ def create_app(
             rotation_deg=body.rotation_deg,
             crop_landscape=crop_land,
             crop_portrait=crop_port,
+            brightness=body.brightness,
+            contrast=body.contrast,
+            saturation=body.saturation,
+            gamma=body.gamma,
         )
         pipeline.invalidate_photo(photo_id)
         assert updated is not None
@@ -428,6 +445,10 @@ def create_app(
         letterbox_color: Literal["white", "black"] = Query("white"),
         rotation_deg: int | None = Query(None),
         crop: str | None = Query(None, description="Optional JSON {x,y,w,h} override for live editor preview"),
+        brightness: float | None = Query(None, ge=0.4, le=2.2),
+        contrast: float | None = Query(None, ge=0.4, le=2.2),
+        saturation: float | None = Query(None, ge=0.0, le=2.5),
+        gamma: float | None = Query(None, ge=0.4, le=2.5),
     ) -> Response:
         if orientation not in (0, 90, 180, 270):
             raise HTTPException(status_code=400, detail="orientation must be 0, 90, 180, or 270")
@@ -438,7 +459,8 @@ def create_app(
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Original file missing")
 
-        use_cache = rotation_deg is None and crop is None
+        has_override = any(v is not None for v in (rotation_deg, crop, brightness, contrast, saturation, gamma))
+        use_cache = not has_override
         eff_rotation = photo["rotation_deg"] if rotation_deg is None else (rotation_deg % 360)
         is_portrait = orientation in (90, 270)
         if crop is not None:
@@ -449,6 +471,12 @@ def create_app(
         else:
             eff_crop = photo["crop_portrait"] if is_portrait else photo["crop_landscape"]
 
+        global_adj = db.get_image_adjustments()
+        p_brightness = photo["brightness"] if brightness is None else brightness
+        p_contrast = photo["contrast"] if contrast is None else contrast
+        p_saturation = photo["saturation"] if saturation is None else saturation
+        p_gamma = photo["gamma"] if gamma is None else gamma
+
         params = RenderParams(
             orientation=orientation,
             fit_mode=fit_mode,
@@ -456,6 +484,10 @@ def create_app(
             rotation_deg=eff_rotation,
             crop_box=eff_crop,
             palette_rgb=db.get_palette(),
+            brightness=global_adj["brightness"] * p_brightness,
+            contrast=global_adj["contrast"] * p_contrast,
+            saturation=global_adj["saturation"] * p_saturation,
+            gamma=global_adj["gamma"] * p_gamma,
         )
         loop = asyncio.get_running_loop()
         png_bytes = await loop.run_in_executor(
@@ -725,6 +757,7 @@ def create_app(
             fit_mode = panel["fit_mode"]
             crop_box = None
 
+        global_adj = db.get_image_adjustments()
         params = RenderParams(
             orientation=panel["orientation"],
             fit_mode=fit_mode,
@@ -732,6 +765,10 @@ def create_app(
             rotation_deg=0,
             crop_box=crop_box,
             palette_rgb=db.get_palette(),
+            brightness=global_adj["brightness"],
+            contrast=global_adj["contrast"],
+            saturation=global_adj["saturation"],
+            gamma=global_adj["gamma"],
         )
         loop = asyncio.get_running_loop()
         png_bytes = await loop.run_in_executor(
@@ -743,7 +780,7 @@ def create_app(
                 use_cache=True,
             ),
         )
-        return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "private, max-age=30"})
+        return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/panels/{panel_id}/synology/items/{item_id}/exclude", dependencies=[Depends(require_auth)])
     def exclude_panel_synology_item(panel_id: str, item_id: int) -> dict[str, Any]:
@@ -780,6 +817,7 @@ def create_app(
             "timezone": db.get_timezone(),
             "palette_rgb": db.get_palette(),
             "default_palette_rgb": DEFAULT_PALETTE_RGB,
+            "image_adjustments": db.get_image_adjustments(),
             "mqtt": mqtt_service.status(),
             "synology": _synology_status_payload(),
         }
@@ -794,6 +832,12 @@ def create_app(
             db.set_timezone(tz_clean)
         if body.synology_sync_time is not None:
             db.set_setting("synology_sync_time", body.synology_sync_time)
+        if body.reset_image_adjustments:
+            db.set_image_adjustments({"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0})
+            pipeline.invalidate_all()
+        elif body.image_adjustments is not None:
+            db.set_image_adjustments(body.image_adjustments.model_dump())
+            pipeline.invalidate_all()
         if body.reset_palette:
             db.set_palette(DEFAULT_PALETTE_RGB)
             pipeline.invalidate_all()

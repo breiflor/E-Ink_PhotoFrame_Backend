@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 try:
     from pillow_heif import register_heif_opener
@@ -40,6 +40,10 @@ class RenderParams:
     rotation_deg: int = 0  # per-photo user rotation (0, 90, 180, 270 clockwise)
     crop_box: dict[str, float] | None = None  # normalized {x, y, w, h} in [0..1]
     palette_rgb: dict[str, list[int]] | None = None
+    brightness: float = 1.0  # 0.4..2.2
+    contrast: float = 1.0    # 0.4..2.2
+    saturation: float = 1.0  # 0.0..2.5
+    gamma: float = 1.0       # 0.4..2.5 (>1 lifts shadows without clipping highlights)
 
     @property
     def is_portrait_panel(self) -> bool:
@@ -54,7 +58,7 @@ class RenderParams:
 
     def cache_key(self, photo_id: str) -> str:
         payload = {
-            "v": 1,
+            "v": 2,
             "photo_id": photo_id,
             "orientation": self.orientation,
             "fit_mode": self.fit_mode,
@@ -62,6 +66,10 @@ class RenderParams:
             "rotation_deg": self.rotation_deg % 360,
             "crop_box": self.crop_box,
             "palette": normalize_palette(self.palette_rgb),
+            "brightness": round(float(self.brightness), 3),
+            "contrast": round(float(self.contrast), 3),
+            "saturation": round(float(self.saturation), 3),
+            "gamma": round(float(self.gamma), 3),
         }
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:20]
         return f"{photo_id}_{digest}"
@@ -166,6 +174,33 @@ def _rotate_for_hardware(img: Image.Image, orientation: int) -> Image.Image:
     return img
 
 
+def apply_enhancements(
+    img_rgb: Image.Image,
+    *,
+    brightness: float = 1.0,
+    contrast: float = 1.0,
+    saturation: float = 1.0,
+    gamma: float = 1.0,
+) -> Image.Image:
+    """Apply fast pre-dither tone/color adjustments (gamma > 1 lifts dark shadows)."""
+    out = img_rgb
+    g = max(0.3, min(3.0, float(gamma)))
+    if abs(g - 1.0) > 1e-3:
+        inv_g = 1.0 / g
+        lut = [int(round(((i / 255.0) ** inv_g) * 255.0)) for i in range(256)]
+        out = out.point(lut * 3)
+    b = max(0.3, min(2.5, float(brightness)))
+    if abs(b - 1.0) > 1e-3:
+        out = ImageEnhance.Brightness(out).enhance(b)
+    c = max(0.3, min(2.5, float(contrast)))
+    if abs(c - 1.0) > 1e-3:
+        out = ImageEnhance.Contrast(out).enhance(c)
+    s = max(0.0, min(3.0, float(saturation)))
+    if abs(s - 1.0) > 1e-3:
+        out = ImageEnhance.Color(out).enhance(s)
+    return out
+
+
 def dither_to_7color(
     img_rgb: Image.Image,
     palette_rgb: dict[str, list[int]] | None = None,
@@ -239,9 +274,16 @@ class ImagePipeline:
         src = open_source_image(original_path)
         rotated = _apply_user_rotation(src, params.rotation_deg)
         fitted = _apply_crop_or_fit(rotated, params)
+        enhanced = apply_enhancements(
+            fitted,
+            brightness=params.brightness,
+            contrast=params.contrast,
+            saturation=params.saturation,
+            gamma=params.gamma,
+        )
 
         # Dither upright so preview looks crisp and natural
-        preview_rgb, upright_indices = dither_to_7color(fitted, params.palette_rgb)
+        preview_rgb, upright_indices = dither_to_7color(enhanced, params.palette_rgb)
         # Rotate index plane for hardware framebuffer if panel is rotated
         if params.orientation == 90:
             hw_indices = np.rot90(upright_indices, k=1)  # 90 deg CCW
@@ -281,7 +323,14 @@ class ImagePipeline:
         src = open_source_image(original_path)
         rotated = _apply_user_rotation(src, params.rotation_deg)
         fitted = _apply_crop_or_fit(rotated, params)
-        preview_rgb, _ = dither_to_7color(fitted, params.palette_rgb)
+        enhanced = apply_enhancements(
+            fitted,
+            brightness=params.brightness,
+            contrast=params.contrast,
+            saturation=params.saturation,
+            gamma=params.gamma,
+        )
+        preview_rgb, _ = dither_to_7color(enhanced, params.palette_rgb)
         buf = io.BytesIO()
         preview_rgb.save(buf, format="PNG")
         return buf.getvalue()

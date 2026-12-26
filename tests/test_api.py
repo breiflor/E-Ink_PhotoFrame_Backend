@@ -148,10 +148,39 @@ def test_full_photo_panel_queue_workflow(tmp_path: Path) -> None:
         assert del_res.status_code == 200
         assert len(client.get("/api/photos").json()) == 1
 
-        # Update timezone & palette settings
-        s_res = client.patch("/api/settings", json={"timezone": "Europe/Berlin"})
+        # Update timezone, global image adjustments, & palette settings
+        s_res = client.patch(
+            "/api/settings",
+            json={
+                "timezone": "Europe/Berlin",
+                "image_adjustments": {"gamma": 1.25, "brightness": 1.1, "contrast": 1.05, "saturation": 1.2},
+            },
+        )
         assert s_res.status_code == 200
         assert s_res.json()["timezone"] == "Europe/Berlin"
+        assert s_res.json()["image_adjustments"]["gamma"] == 1.25
+
+        # Reset global image adjustments
+        s_reset = client.patch("/api/settings", json={"reset_image_adjustments": True})
+        assert s_reset.status_code == 200
+        assert s_reset.json()["image_adjustments"] == {"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0}
+
+        # Per-photo tone sliders update preview_version & live preview endpoint accepts slider query params
+        before_tone_ver = client.get(f"/api/photos/{p1_id}").json()["preview_version"]
+        tone_patch = client.patch(
+            f"/api/photos/{p1_id}",
+            json={"gamma": 1.4, "brightness": 1.15, "contrast": 1.05, "saturation": 1.2},
+        )
+        assert tone_patch.status_code == 200
+        assert tone_patch.json()["gamma"] == 1.4
+        assert tone_patch.json()["preview_version"] != before_tone_ver
+        assert (
+            client.get(
+                f"/api/photos/{p1_id}/preview",
+                params={"orientation": 0, "gamma": 1.5, "brightness": 1.2, "contrast": 1.1, "saturation": 1.3},
+            ).status_code
+            == 200
+        )
 
         bad_tz = client.patch("/api/settings", json={"timezone": "Mars/Olympus"})
         assert bad_tz.status_code == 400

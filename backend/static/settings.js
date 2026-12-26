@@ -39,6 +39,7 @@ export async function renderSettingsView(root) {
   const data = await api("/api/settings");
   const mqtt = data.mqtt || {};
   const syno = data.synology || {};
+  const adj = data.image_adjustments || { brightness: 1.0, contrast: 1.0, saturation: 1.0, gamma: 1.0 };
   const synoConnected = Boolean(syno.connected);
   const synoExpired = syno.status === "expired";
 
@@ -165,6 +166,44 @@ export async function renderSettingsView(root) {
         </div>
       </form>
 
+      <form id="adj-form" class="card stack">
+        <div class="row-between">
+          <div>
+            <h3 style="margin:0;">Global E-Ink Image Tuning (All Panels &amp; Synology Feeds)</h3>
+            <p class="small muted" style="margin:0.2rem 0 0;">Leave at 1.00 if bright photos already look good, and use the per-photo sliders in the Crop Editor for dark shots. Increase Gamma (&gt;1.0) to gently lift shadows globally.</p>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-reset-adj">Reset to 1.00</button>
+        </div>
+
+        <div class="form-grid">
+          <label class="slider-row">
+            <span>Shadows / Gamma</span>
+            <input type="range" name="gamma" min="0.5" max="2.0" step="0.05" value="${Number(adj.gamma ?? 1).toFixed(2)}" data-out="g-gamma" />
+            <span class="mono small" id="g-gamma">${Number(adj.gamma ?? 1).toFixed(2)}</span>
+          </label>
+          <label class="slider-row">
+            <span>Brightness</span>
+            <input type="range" name="brightness" min="0.5" max="2.0" step="0.05" value="${Number(adj.brightness ?? 1).toFixed(2)}" data-out="g-brightness" />
+            <span class="mono small" id="g-brightness">${Number(adj.brightness ?? 1).toFixed(2)}</span>
+          </label>
+          <label class="slider-row">
+            <span>Contrast</span>
+            <input type="range" name="contrast" min="0.5" max="2.0" step="0.05" value="${Number(adj.contrast ?? 1).toFixed(2)}" data-out="g-contrast" />
+            <span class="mono small" id="g-contrast">${Number(adj.contrast ?? 1).toFixed(2)}</span>
+          </label>
+          <label class="slider-row">
+            <span>Saturation</span>
+            <input type="range" name="saturation" min="0.0" max="2.2" step="0.05" value="${Number(adj.saturation ?? 1).toFixed(2)}" data-out="g-saturation" />
+            <span class="mono small" id="g-saturation">${Number(adj.saturation ?? 1).toFixed(2)}</span>
+          </label>
+        </div>
+
+        <div class="row-between">
+          <span class="small muted">Saving clears the render cache so panels pick up the new tuning on next wake-up.</span>
+          <button type="submit" class="btn btn-primary">Save Image Tuning</button>
+        </div>
+      </form>
+
       <form id="palette-form" class="card stack">
         <div class="row-between">
           <div>
@@ -274,6 +313,46 @@ export async function renderSettingsView(root) {
         body: { timezone: String(fd.get("timezone") || "UTC").trim() },
       });
       toast("Timezone updated", "success");
+      renderSettingsView(root);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  // Global image tuning sliders
+  root.querySelectorAll('#adj-form input[type="range"]').forEach((sl) => {
+    sl.addEventListener("input", () => {
+      const out = root.querySelector(`#${sl.dataset.out}`);
+      if (out) out.textContent = Number(sl.value).toFixed(2);
+    });
+  });
+
+  root.querySelector("#adj-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/settings", {
+        method: "PATCH",
+        body: {
+          image_adjustments: {
+            gamma: Number(fd.get("gamma") || 1.0),
+            brightness: Number(fd.get("brightness") || 1.0),
+            contrast: Number(fd.get("contrast") || 1.0),
+            saturation: Number(fd.get("saturation") || 1.0),
+          },
+        },
+      });
+      toast("Global E-Ink image tuning saved", "success");
+      renderSettingsView(root);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  root.querySelector("#btn-reset-adj").addEventListener("click", async () => {
+    try {
+      await api("/api/settings", { method: "PATCH", body: { reset_image_adjustments: true } });
+      toast("Global image tuning reset to 1.00", "success");
       renderSettingsView(root);
     } catch (err) {
       toast(err.message, "error");

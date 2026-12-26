@@ -158,3 +158,23 @@ def test_status_card_generation(tmp_path: Path) -> None:
         parts = split_hex_parts(packed)
         assert len(parts) == 8
         assert all(len(p) == 48_000 for p in parts)
+
+
+def test_gamma_and_brightness_lift_dark_photo_and_bust_cache(tmp_path: Path) -> None:
+    dark_path = tmp_path / "dark.jpg"
+    Image.new("RGB", (800, 480), (55, 55, 55)).save(dark_path, format="JPEG", quality=95)
+    pipeline = ImagePipeline(tmp_path / "cache")
+
+    base_params = RenderParams(orientation=0, brightness=1.0, gamma=1.0)
+    lifted_params = RenderParams(orientation=0, brightness=1.2, gamma=1.5, contrast=1.05, saturation=1.15)
+    assert base_params.cache_key("dark1") != lifted_params.cache_key("dark1")
+
+    png_base, packed_base = pipeline.render_for_panel(photo_id="dark1", original_path=dark_path, params=base_params)
+    png_lift, packed_lift = pipeline.render_for_panel(photo_id="dark1", original_path=dark_path, params=lifted_params)
+    assert packed_base != packed_lift
+
+    # Lifted render must have visibly higher mean brightness (fewer black dither dots)
+    mean_base = float(np.asarray(Image.open(png_base)).mean())
+    mean_lift = float(np.asarray(Image.open(png_lift)).mean())
+    assert mean_lift > mean_base + 30.0
+

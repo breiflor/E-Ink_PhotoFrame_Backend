@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS photos (
     rotation_deg INTEGER NOT NULL DEFAULT 0,
     crop_landscape_json TEXT,
     crop_portrait_json TEXT,
+    brightness REAL NOT NULL DEFAULT 1.0,
+    contrast REAL NOT NULL DEFAULT 1.0,
+    saturation REAL NOT NULL DEFAULT 1.0,
+    gamma REAL NOT NULL DEFAULT 1.0,
     processing_status TEXT NOT NULL DEFAULT 'ready'
 );
 
@@ -151,12 +155,23 @@ def _photo_preview_version(
     rotation_deg: int,
     crop_landscape_json: str | None,
     crop_portrait_json: str | None,
+    brightness: float = 1.0,
+    contrast: float = 1.0,
+    saturation: float = 1.0,
+    gamma: float = 1.0,
 ) -> str:
-    raw = f"{rotation_deg}|{crop_landscape_json or ''}|{crop_portrait_json or ''}".encode("utf-8")
+    raw = (
+        f"{rotation_deg}|{crop_landscape_json or ''}|{crop_portrait_json or ''}|"
+        f"{brightness:.3f}|{contrast:.3f}|{saturation:.3f}|{gamma:.3f}"
+    ).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:12]
 
 
 def _row_to_photo(row: sqlite3.Row) -> dict[str, Any]:
+    brightness = float(row["brightness"]) if row["brightness"] is not None else 1.0
+    contrast = float(row["contrast"]) if row["contrast"] is not None else 1.0
+    saturation = float(row["saturation"]) if row["saturation"] is not None else 1.0
+    gamma = float(row["gamma"]) if row["gamma"] is not None else 1.0
     return {
         "id": row["id"],
         "source": row["source"],
@@ -172,10 +187,18 @@ def _row_to_photo(row: sqlite3.Row) -> dict[str, Any]:
         "rotation_deg": row["rotation_deg"],
         "crop_landscape": _parse_json(row["crop_landscape_json"], None),
         "crop_portrait": _parse_json(row["crop_portrait_json"], None),
+        "brightness": brightness,
+        "contrast": contrast,
+        "saturation": saturation,
+        "gamma": gamma,
         "preview_version": _photo_preview_version(
             row["rotation_deg"],
             row["crop_landscape_json"],
             row["crop_portrait_json"],
+            brightness,
+            contrast,
+            saturation,
+            gamma,
         ),
         "processing_status": row["processing_status"],
     }
@@ -252,6 +275,10 @@ class Database:
             panel_cols = {r["name"] for r in conn.execute("PRAGMA table_info(panels)").fetchall()}
             if "current_synology_item_id" not in panel_cols:
                 conn.execute("ALTER TABLE panels ADD COLUMN current_synology_item_id INTEGER")
+            photo_cols = {r["name"] for r in conn.execute("PRAGMA table_info(photos)").fetchall()}
+            for col in ("brightness", "contrast", "saturation", "gamma"):
+                if col not in photo_cols:
+                    conn.execute(f"ALTER TABLE photos ADD COLUMN {col} REAL NOT NULL DEFAULT 1.0")
             # Seed default settings if absent
             conn.execute(
                 "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
@@ -264,6 +291,13 @@ class Database:
             conn.execute(
                 "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
                 ("synology_sync_time", json.dumps("03:00")),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
+                (
+                    "image_adjustments",
+                    json.dumps({"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0}),
+                ),
             )
 
     # ── Settings ─────────────────────────────────────────────────────────────
@@ -298,6 +332,28 @@ class Database:
     def set_timezone(self, tz_name: str) -> str:
         self.set_setting("timezone", tz_name)
         return tz_name
+
+    def get_image_adjustments(self) -> dict[str, float]:
+        raw = self.get_setting("image_adjustments", {})
+        if not isinstance(raw, dict):
+            raw = {}
+        return {
+            "brightness": max(0.4, min(2.2, float(raw.get("brightness", 1.0)))),
+            "contrast": max(0.4, min(2.2, float(raw.get("contrast", 1.0)))),
+            "saturation": max(0.0, min(2.5, float(raw.get("saturation", 1.0)))),
+            "gamma": max(0.4, min(2.5, float(raw.get("gamma", 1.0)))),
+        }
+
+    def set_image_adjustments(self, adj: dict[str, Any]) -> dict[str, float]:
+        cur = self.get_image_adjustments()
+        merged = {
+            "brightness": round(max(0.4, min(2.2, float(adj.get("brightness", cur["brightness"])))), 2),
+            "contrast": round(max(0.4, min(2.2, float(adj.get("contrast", cur["contrast"])))), 2),
+            "saturation": round(max(0.0, min(2.5, float(adj.get("saturation", cur["saturation"])))), 2),
+            "gamma": round(max(0.4, min(2.5, float(adj.get("gamma", cur["gamma"])))), 2),
+        }
+        self.set_setting("image_adjustments", merged)
+        return merged
 
     # ── Photos ───────────────────────────────────────────────────────────────
 
@@ -402,6 +458,10 @@ class Database:
         rotation_deg: int | None = None,
         crop_landscape: Any = ...,
         crop_portrait: Any = ...,
+        brightness: float | None = None,
+        contrast: float | None = None,
+        saturation: float | None = None,
+        gamma: float | None = None,
     ) -> dict[str, Any] | None:
         updates: list[str] = []
         params: list[Any] = []
@@ -417,6 +477,18 @@ class Database:
         if crop_portrait is not ...:
             updates.append("crop_portrait_json = ?")
             params.append(json.dumps(crop_portrait) if crop_portrait is not None else None)
+        if brightness is not None:
+            updates.append("brightness = ?")
+            params.append(round(max(0.4, min(2.2, float(brightness))), 2))
+        if contrast is not None:
+            updates.append("contrast = ?")
+            params.append(round(max(0.4, min(2.2, float(contrast))), 2))
+        if saturation is not None:
+            updates.append("saturation = ?")
+            params.append(round(max(0.0, min(2.5, float(saturation))), 2))
+        if gamma is not None:
+            updates.append("gamma = ?")
+            params.append(round(max(0.4, min(2.5, float(gamma))), 2))
         if not updates:
             return self.get_photo(photo_id)
         params.append(photo_id)
@@ -505,7 +577,7 @@ class Database:
         panel["current_photo_version"] = None
         if panel["current_photo_id"]:
             prow = conn.execute(
-                "SELECT rotation_deg, crop_landscape_json, crop_portrait_json FROM photos WHERE id = ?",
+                "SELECT rotation_deg, crop_landscape_json, crop_portrait_json, brightness, contrast, saturation, gamma FROM photos WHERE id = ?",
                 (panel["current_photo_id"],),
             ).fetchone()
             if prow is not None:
@@ -513,6 +585,10 @@ class Database:
                     prow["rotation_deg"],
                     prow["crop_landscape_json"],
                     prow["crop_portrait_json"],
+                    float(prow["brightness"] if prow["brightness"] is not None else 1.0),
+                    float(prow["contrast"] if prow["contrast"] is not None else 1.0),
+                    float(prow["saturation"] if prow["saturation"] is not None else 1.0),
+                    float(prow["gamma"] if prow["gamma"] is not None else 1.0),
                 )
         return panel
 

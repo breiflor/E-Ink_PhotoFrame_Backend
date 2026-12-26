@@ -26,6 +26,10 @@ export async function openCropEditor(photoId, { initialMode = "landscape", onSav
   let cropLandscape = photo.crop_landscape ? { ...photo.crop_landscape } : null;
   let cropPortrait = photo.crop_portrait ? { ...photo.crop_portrait } : null;
   let title = photo.title || photo.original_filename;
+  let gamma = Number(photo.gamma ?? 1.0);
+  let brightness = Number(photo.brightness ?? 1.0);
+  let contrast = Number(photo.contrast ?? 1.0);
+  let saturation = Number(photo.saturation ?? 1.0);
 
   const { modal, close } = openModal(
     `
@@ -76,6 +80,36 @@ export async function openCropEditor(photoId, { initialMode = "landscape", onSav
           <p class="small muted" style="margin:0.5rem 0 0;">
             Calibrated ACeP Floyd-Steinberg dither as sent to your frame.
           </p>
+
+          <div class="tone-sliders">
+            <div class="row-between" style="margin-bottom:0.45rem;">
+              <strong class="small">Tone &amp; Brightness (this photo)</strong>
+              <div class="row" style="gap:0.35rem;">
+                <button type="button" id="btn-lift-dark" class="btn btn-sm">☀ Lift Dark Photo</button>
+                <button type="button" id="btn-reset-tone" class="btn btn-sm">Reset</button>
+              </div>
+            </div>
+            <label class="slider-row">
+              <span>Shadows / Gamma</span>
+              <input type="range" id="sl-gamma" min="0.5" max="2.0" step="0.05" value="${gamma.toFixed(2)}" />
+              <span class="mono small" id="val-gamma">${gamma.toFixed(2)}</span>
+            </label>
+            <label class="slider-row">
+              <span>Brightness</span>
+              <input type="range" id="sl-brightness" min="0.5" max="2.0" step="0.05" value="${brightness.toFixed(2)}" />
+              <span class="mono small" id="val-brightness">${brightness.toFixed(2)}</span>
+            </label>
+            <label class="slider-row">
+              <span>Contrast</span>
+              <input type="range" id="sl-contrast" min="0.5" max="2.0" step="0.05" value="${contrast.toFixed(2)}" />
+              <span class="mono small" id="val-contrast">${contrast.toFixed(2)}</span>
+            </label>
+            <label class="slider-row">
+              <span>Saturation</span>
+              <input type="range" id="sl-saturation" min="0.0" max="2.2" step="0.05" value="${saturation.toFixed(2)}" />
+              <span class="mono small" id="val-saturation">${saturation.toFixed(2)}</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -177,6 +211,10 @@ export async function openCropEditor(photoId, { initialMode = "landscape", onSav
       const qs = new URLSearchParams({
         orientation: String(orientation),
         rotation_deg: String(rotation),
+        gamma: gamma.toFixed(2),
+        brightness: brightness.toFixed(2),
+        contrast: contrast.toFixed(2),
+        saturation: saturation.toFixed(2),
       });
       if (box) qs.set("crop", JSON.stringify(box));
       try {
@@ -316,6 +354,60 @@ export async function openCropEditor(photoId, { initialMode = "landscape", onSav
     schedulePreview(true);
   };
 
+  const slGamma = modal.querySelector("#sl-gamma");
+  const slBrightness = modal.querySelector("#sl-brightness");
+  const slContrast = modal.querySelector("#sl-contrast");
+  const slSaturation = modal.querySelector("#sl-saturation");
+
+  const syncSlidersUi = () => {
+    slGamma.value = gamma.toFixed(2);
+    slBrightness.value = brightness.toFixed(2);
+    slContrast.value = contrast.toFixed(2);
+    slSaturation.value = saturation.toFixed(2);
+    modal.querySelector("#val-gamma").textContent = gamma.toFixed(2);
+    modal.querySelector("#val-brightness").textContent = brightness.toFixed(2);
+    modal.querySelector("#val-contrast").textContent = contrast.toFixed(2);
+    modal.querySelector("#val-saturation").textContent = saturation.toFixed(2);
+  };
+
+  slGamma.addEventListener("input", () => {
+    gamma = Number(slGamma.value);
+    syncSlidersUi();
+    schedulePreview();
+  });
+  slBrightness.addEventListener("input", () => {
+    brightness = Number(slBrightness.value);
+    syncSlidersUi();
+    schedulePreview();
+  });
+  slContrast.addEventListener("input", () => {
+    contrast = Number(slContrast.value);
+    syncSlidersUi();
+    schedulePreview();
+  });
+  slSaturation.addEventListener("input", () => {
+    saturation = Number(slSaturation.value);
+    syncSlidersUi();
+    schedulePreview();
+  });
+
+  modal.querySelector("#btn-lift-dark").onclick = () => {
+    gamma = 1.35;
+    brightness = 1.1;
+    contrast = 1.05;
+    saturation = 1.15;
+    syncSlidersUi();
+    schedulePreview(true);
+  };
+  modal.querySelector("#btn-reset-tone").onclick = () => {
+    gamma = 1.0;
+    brightness = 1.0;
+    contrast = 1.0;
+    saturation = 1.0;
+    syncSlidersUi();
+    schedulePreview(true);
+  };
+
   modal.querySelector("#btn-save-crop").onclick = async () => {
     const saveBtn = modal.querySelector("#btn-save-crop");
     saveBtn.disabled = true;
@@ -327,6 +419,10 @@ export async function openCropEditor(photoId, { initialMode = "landscape", onSav
         clear_crop_landscape: cropLandscape === null,
         crop_portrait: cropPortrait,
         clear_crop_portrait: cropPortrait === null,
+        gamma,
+        brightness,
+        contrast,
+        saturation,
       };
       const updated = await api(`/api/photos/${encodeURIComponent(photoId)}`, {
         method: "PATCH",

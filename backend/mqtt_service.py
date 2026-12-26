@@ -262,6 +262,7 @@ class MQTTPanelService:
                     synology_item_id = selection.synology_item_id
                     image_name = selection.title
                     clear_next_override = selection.clear_next_override
+                    global_adj = self.db.get_image_adjustments()
                     params = RenderParams(
                         orientation=panel["orientation"],
                         fit_mode=selection.fit_mode,
@@ -269,6 +270,10 @@ class MQTTPanelService:
                         rotation_deg=selection.rotation_deg,
                         crop_box=selection.crop_box,
                         palette_rgb=palette,
+                        brightness=global_adj["brightness"] * selection.brightness,
+                        contrast=global_adj["contrast"] * selection.contrast,
+                        saturation=global_adj["saturation"] * selection.saturation,
+                        gamma=global_adj["gamma"] * selection.gamma,
                     )
                     _, packed_bytes = self.pipeline.render_for_panel(
                         photo_id=selection.cache_id,
