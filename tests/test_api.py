@@ -96,6 +96,7 @@ def test_full_photo_panel_queue_workflow(tmp_path: Path) -> None:
         assert [p["id"] for p in reordered] == [p2_id, p1_id]
 
         # Update crop & rotation on photo 1 and fetch live & cached E-Ink previews
+        old_ver = uploaded[0]["preview_version"]
         patch_res = client.patch(
             f"/api/photos/{p1_id}",
             json={
@@ -107,10 +108,12 @@ def test_full_photo_panel_queue_workflow(tmp_path: Path) -> None:
         )
         assert patch_res.status_code == 200
         assert patch_res.json()["title"] == "Summer Beach"
+        assert patch_res.json()["preview_version"] != old_ver
 
         prev_land = client.get(f"/api/photos/{p1_id}/preview?orientation=0")
         assert prev_land.status_code == 200
         assert prev_land.headers["content-type"] == "image/png"
+        assert prev_land.headers.get("cache-control") == "no-store"
         with Image.open(io.BytesIO(prev_land.content)) as img:
             assert img.size == (800, 480)
 
@@ -188,10 +191,31 @@ def test_heic_upload_and_static_assets_and_pending_approve(tmp_path: Path) -> No
     Image.new("RGB", (600, 400), (255, 200, 0)).save(heif_buf, format="HEIF")
 
     with _make_client(tmp_path) as client:
-        # Static UI modules all serve 200
-        for asset in ("styles.css", "api.js", "app.js", "cropper.js", "panels.js", "photos.js", "settings.js"):
+        # Static UI modules, favicons, manifest, and service worker all serve 200
+        for asset in (
+            "styles.css",
+            "api.js",
+            "app.js",
+            "cropper.js",
+            "panels.js",
+            "photos.js",
+            "settings.js",
+            "favicon.svg",
+            "icons/favicon-32.png",
+            "icons/icon-192.png",
+            "icons/icon-512.png",
+            "icons/apple-touch-icon.png",
+        ):
             r = client.get(f"/static/{asset}")
             assert r.status_code == 200, asset
+
+        assert client.get("/favicon.ico").status_code == 200
+        manifest = client.get("/manifest.webmanifest")
+        assert manifest.status_code == 200
+        assert manifest.json()["display"] == "standalone"
+        sw = client.get("/sw.js")
+        assert sw.status_code == 200
+        assert sw.headers.get("service-worker-allowed") == "/"
 
         # Upload HEIC photo
         up = client.post(

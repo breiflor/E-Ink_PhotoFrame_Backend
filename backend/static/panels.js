@@ -16,13 +16,13 @@ const PLAYBACK_LABELS = {
   newest_first: "Newest First",
 };
 
-function previewUrl(photoId, panel, bust = "") {
+function previewUrl(photoId, panel, version = "") {
   const qs = new URLSearchParams({
     orientation: String(panel?.orientation ?? 0),
     fit_mode: panel?.fit_mode ?? "crop",
     letterbox_color: panel?.letterbox_color ?? "white",
   });
-  if (bust) qs.set("t", bust);
+  if (version) qs.set("v", version);
   return `/api/photos/${encodeURIComponent(photoId)}/preview?${qs}`;
 }
 
@@ -120,7 +120,7 @@ export async function renderPanelsView(root) {
 
             let currentImgHtml = `<span class="muted small">${p.current_image_name ? esc(p.current_image_name) : "No photo displayed yet"}</span>`;
             if (p.current_photo_id) {
-              currentImgHtml = `<img src="${previewUrl(p.current_photo_id, p)}" alt="${esc(p.current_image_name || "Current photo")}" loading="lazy" />`;
+              currentImgHtml = `<img src="${previewUrl(p.current_photo_id, p, p.current_photo_version || "")}" alt="${esc(p.current_image_name || "Current photo")}" loading="lazy" />`;
             } else if (p.current_synology_item_id) {
               currentImgHtml = `<img src="${synologyPreviewUrl(p.id, p.current_synology_item_id)}" alt="${esc(p.current_image_name || "Current photo")}" loading="lazy" />`;
             }
@@ -414,28 +414,21 @@ async function renderSynologyFeedBody(container, panel, reload) {
           people.length === 0
             ? `<p class="muted small" style="margin:0;">No recognized people cached yet. Connect Synology Photos in Settings and click <strong>Refresh People</strong>.</p>`
             : `
-          <div class="person-chip-grid" id="people-chips">
-            ${people
-              .map((person) => {
-                const pid = Number(person.person_id);
-                const isSel = selectedPeople.has(pid);
-                const initial = (person.name || "?").trim().charAt(0).toUpperCase();
-                return `
-                <button type="button" class="person-chip ${isSel ? "selected" : ""}" data-person-id="${pid}">
-                  <span class="person-avatar">
-                    ${
-                      synoStatus.connected
-                        ? `<img src="/api/synology/person-thumb/${pid}" alt="" onerror="this.remove()" />`
-                        : ""
-                    }
-                    <span>${esc(initial)}</span>
-                  </span>
-                  <span>${esc(person.name)}</span>
-                  <span class="small muted">(${person.item_count})</span>
-                </button>
-              `;
-              })
-              .join("")}
+          <div class="stack" style="gap:0.65rem;">
+            <div>
+              <div class="small muted" style="margin-bottom:0.35rem; font-weight:600;">Selected Family Members (<span id="selected-people-count">${selectedPeople.size}</span>)</div>
+              <div class="person-chip-grid" id="selected-people-bar"></div>
+            </div>
+
+            <div class="people-search-row">
+              <input type="search" id="people-search-input" class="people-search-input" placeholder="Search people by name…" autocomplete="off" />
+              <span id="people-match-count" class="small muted"></span>
+              <button type="button" id="btn-clear-people-search" class="btn btn-sm hidden">Clear</button>
+            </div>
+
+            <div class="people-picker-scroll">
+              <div class="person-chip-grid" id="people-chips"></div>
+            </div>
           </div>`
         }
 
@@ -542,19 +535,80 @@ async function renderSynologyFeedBody(container, panel, reload) {
     </div>
   `;
 
-  // Toggle person chips
-  container.querySelectorAll("[data-person-id]").forEach((chip) => {
-    chip.addEventListener("click", () => {
+  // Interactive searchable people picker (keeps mobile controls immediately accessible)
+  if (people.length > 0) {
+    const peopleById = new Map(people.map((p) => [Number(p.person_id), p]));
+    const selectedBar = container.querySelector("#selected-people-bar");
+    const selectedCount = container.querySelector("#selected-people-count");
+    const chipsContainer = container.querySelector("#people-chips");
+    const searchInput = container.querySelector("#people-search-input");
+    const matchCount = container.querySelector("#people-match-count");
+    const clearBtn = container.querySelector("#btn-clear-people-search");
+
+    const renderPersonChip = (person, isSel, removable = false) => {
+      const pid = Number(person.person_id);
+      const initial = (person.name || "?").trim().charAt(0).toUpperCase();
+      return `
+        <button type="button" class="person-chip ${isSel ? "selected" : ""}" data-person-id="${pid}">
+          <span class="person-avatar">
+            ${
+              synoStatus.connected
+                ? `<img src="/api/synology/person-thumb/${pid}" alt="" loading="lazy" onerror="this.remove()" />`
+                : ""
+            }
+            <span>${esc(initial)}</span>
+          </span>
+          <span>${esc(person.name)}</span>
+          <span class="small muted">(${person.item_count})</span>
+          ${removable ? `<span class="small muted" style="margin-left:0.15rem;">✕</span>` : ""}
+        </button>
+      `;
+    };
+
+    const renderPeopleUi = () => {
+      const q = (searchInput.value || "").trim().toLowerCase();
+      clearBtn.classList.toggle("hidden", !q);
+      selectedCount.textContent = String(selectedPeople.size);
+
+      // Selected chips summary bar
+      const selList = Array.from(selectedPeople)
+        .map((pid) => peopleById.get(pid))
+        .filter(Boolean);
+      selectedBar.innerHTML = selList.length
+        ? selList.map((p) => renderPersonChip(p, true, true)).join("")
+        : `<span class="small muted">None selected yet — tap a name below.</span>`;
+
+      // Filtered picker list
+      const matches = q
+        ? people.filter((p) => (p.name || "").toLowerCase().includes(q))
+        : people;
+      matchCount.textContent = q
+        ? `${matches.length} of ${people.length}`
+        : `${people.length} people`;
+      chipsContainer.innerHTML = matches.length
+        ? matches.map((p) => renderPersonChip(p, selectedPeople.has(Number(p.person_id)), false)).join("")
+        : `<span class="small muted">No matching names for "${esc(searchInput.value.trim())}".</span>`;
+    };
+
+    const togglePerson = (e) => {
+      const chip = e.target.closest("[data-person-id]");
+      if (!chip) return;
       const pid = Number(chip.dataset.personId);
-      if (selectedPeople.has(pid)) {
-        selectedPeople.delete(pid);
-        chip.classList.remove("selected");
-      } else {
-        selectedPeople.add(pid);
-        chip.classList.add("selected");
-      }
+      if (selectedPeople.has(pid)) selectedPeople.delete(pid);
+      else selectedPeople.add(pid);
+      renderPeopleUi();
+    };
+
+    selectedBar.addEventListener("click", togglePerson);
+    chipsContainer.addEventListener("click", togglePerson);
+    searchInput.addEventListener("input", renderPeopleUi);
+    clearBtn.addEventListener("click", () => {
+      searchInput.value = "";
+      renderPeopleUi();
+      searchInput.focus();
     });
-  });
+    renderPeopleUi();
+  }
 
   // Refresh people list from NAS
   container.querySelector("#btn-refresh-people")?.addEventListener("click", async (e) => {
@@ -783,7 +837,7 @@ function renderManualQueueBody(container, panel, reload) {
               return `
               <div class="queue-item" draggable="true" data-photo-id="${esc(photo.id)}" data-index="${idx}">
                 <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
-                <img class="queue-thumb" src="${previewUrl(photo.id, panel)}" alt="${esc(photo.title)}" loading="lazy" />
+                <img class="queue-thumb" src="${previewUrl(photo.id, panel, photo.preview_version || "")}" alt="${esc(photo.title)}" loading="lazy" />
                 <div class="queue-info">
                   <div class="queue-title">${esc(photo.title)}</div>
                   <div class="row" style="margin-top:0.2rem; gap:0.3rem;">
@@ -973,7 +1027,7 @@ async function openLibraryPickerModal(panel, onAdded) {
             (p) => `
           <label class="card photo-card" style="cursor:pointer;" data-pick-card="${esc(p.id)}">
             <div class="photo-thumb-wrap">
-              <img src="${previewUrl(p.id, panel)}" alt="${esc(p.title)}" loading="lazy" />
+              <img src="${previewUrl(p.id, panel, p.preview_version || "")}" alt="${esc(p.title)}" loading="lazy" />
               <input type="checkbox" class="photo-select-cb" value="${esc(p.id)}" />
             </div>
             <div class="photo-title">${esc(p.title)}</div>

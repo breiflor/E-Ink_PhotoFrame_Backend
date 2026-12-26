@@ -41,6 +41,14 @@ Self-hosted FastAPI + SQLite backend, Web UI, and MQTT image server for 7-color 
 
 Existing v1 panel JSON files mounted at `./eink_panel_storage` are automatically imported on first startup.
 
+## Install as an App on Android (Chrome PWA)
+The Web UI ships with a Web App Manifest (`/manifest.webmanifest`), PNG app icons (`192×192`, `512×512`), and a lightweight Service Worker (`/sw.js`).
+
+Chrome on Android requires **trusted HTTPS** to show the standalone **"Install app"** option (plain `http://<nas-ip>:8081` only offers a regular browser shortcut). On your Synology NAS you can enable trusted HTTPS in under a minute using your existing Let's Encrypt certificate:
+1. Open **DSM → Control Panel → Login Portal → Advanced → Reverse Proxy → Create**.
+2. Set **Source** to `HTTPS`, hostname `bsave.synology.me` (or a subdomain), and port e.g. `8443`; set **Destination** to `HTTP`, hostname `localhost`, port `8081`.
+3. Open `https://bsave.synology.me:8443` in Chrome on Android and tap **⋮ → Install app**. *(Tip: if exposing via HTTPS, set `ADMIN_PASSWORD` in `docker-compose.yml`.)*
+
 ## Running Tests Locally
 ```sh
 pip install -r requirements.txt pytest httpx

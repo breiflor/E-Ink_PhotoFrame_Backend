@@ -99,10 +99,11 @@ export async function renderPhotosView(root) {
       <div class="grid-photos">
         ${filtered
           .map((photo) => {
+            const ver = encodeURIComponent(photo.preview_version || "0");
             const imgSrc =
               previewMode === "original"
                 ? `/api/photos/${encodeURIComponent(photo.id)}/original`
-                : `/api/photos/${encodeURIComponent(photo.id)}/preview?orientation=0`;
+                : `/api/photos/${encodeURIComponent(photo.id)}/preview?orientation=0&v=${ver}`;
             const badges = (photo.panel_ids || [])
               .map((pid) => panelMap.get(pid))
               .filter(Boolean)

@@ -467,7 +467,7 @@ def create_app(
                 use_cache=use_cache,
             ),
         )
-        headers = {"Cache-Control": "no-store"} if not use_cache else {"Cache-Control": "private, max-age=10"}
+        headers = {"Cache-Control": "no-store"}
         return Response(content=png_bytes, media_type="image/png", headers=headers)
 
     # ── Panels & Queues ──────────────────────────────────────────────────────
@@ -807,9 +807,32 @@ def create_app(
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+        @app.get("/favicon.ico", include_in_schema=False)
+        def serve_favicon() -> Response:
+            ico_png = STATIC_DIR / "icons" / "favicon-32.png"
+            if ico_png.is_file():
+                return FileResponse(ico_png, media_type="image/png")
+            return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+        @app.get("/manifest.webmanifest", include_in_schema=False)
+        def serve_manifest() -> FileResponse:
+            return FileResponse(
+                STATIC_DIR / "manifest.webmanifest",
+                media_type="application/manifest+json",
+                headers={"Cache-Control": "no-cache"},
+            )
+
+        @app.get("/sw.js", include_in_schema=False)
+        def serve_service_worker() -> FileResponse:
+            return FileResponse(
+                STATIC_DIR / "sw.js",
+                media_type="application/javascript",
+                headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+            )
+
         @app.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:
-            return FileResponse(STATIC_DIR / "index.html")
+            return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa_fallback(full_path: str) -> Response:

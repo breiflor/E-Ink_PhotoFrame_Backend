@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#171d27"/>
+  <rect x="7" y="12" width="50" height="40" rx="6" fill="#ffffff" stroke="#3b82f6" stroke-width="2.5"/>
+  <clipPath id="screen">
+    <rect x="10" y="15" width="44" height="34" rx="3"/>
+  </clipPath>
+  <g clip-path="url(#screen)">
+    <rect x="10" y="15" width="44" height="22" fill="#0059ff"/>
+    <circle cx="43" cy="24" r="5" fill="#ffc800"/>
+    <polygon points="10,41 25,24 40,41" fill="#ff350a"/>
+    <polygon points="27,41 42,27 56,41" fill="#ff0d0d"/>
+    <rect x="10" y="37" width="44" height="12" fill="#19fa26"/>
+  </g>
+</svg>

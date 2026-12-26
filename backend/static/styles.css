@@ -522,6 +522,35 @@ th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-
   padding: 0.75rem 0.95rem;
 }
 
+.people-search-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.people-search-input {
+  flex: 1;
+  min-width: 190px;
+  padding: 0.48rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+.people-search-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.people-picker-scroll {
+  max-height: 195px;
+  overflow-y: auto;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  -webkit-overflow-scrolling: touch;
+}
+
 /* Login & Toasts */
 .login-overlay {
   position: fixed;

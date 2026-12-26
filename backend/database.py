@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -146,6 +147,15 @@ def _parse_json(raw: str | None, default: Any = None) -> Any:
         return default
 
 
+def _photo_preview_version(
+    rotation_deg: int,
+    crop_landscape_json: str | None,
+    crop_portrait_json: str | None,
+) -> str:
+    raw = f"{rotation_deg}|{crop_landscape_json or ''}|{crop_portrait_json or ''}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
 def _row_to_photo(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -162,6 +172,11 @@ def _row_to_photo(row: sqlite3.Row) -> dict[str, Any]:
         "rotation_deg": row["rotation_deg"],
         "crop_landscape": _parse_json(row["crop_landscape_json"], None),
         "crop_portrait": _parse_json(row["crop_portrait_json"], None),
+        "preview_version": _photo_preview_version(
+            row["rotation_deg"],
+            row["crop_landscape_json"],
+            row["crop_portrait_json"],
+        ),
         "processing_status": row["processing_status"],
     }
 
@@ -487,6 +502,18 @@ class Database:
             (panel["id"],),
         ).fetchone()
         panel["synology_feed_count"] = int(syno_cnt["c"]) if syno_cnt else 0
+        panel["current_photo_version"] = None
+        if panel["current_photo_id"]:
+            prow = conn.execute(
+                "SELECT rotation_deg, crop_landscape_json, crop_portrait_json FROM photos WHERE id = ?",
+                (panel["current_photo_id"],),
+            ).fetchone()
+            if prow is not None:
+                panel["current_photo_version"] = _photo_preview_version(
+                    prow["rotation_deg"],
+                    prow["crop_landscape_json"],
+                    prow["crop_portrait_json"],
+                )
         return panel
 
     def list_panels(self) -> list[dict[str, Any]]:
