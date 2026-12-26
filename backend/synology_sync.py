@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.database import Database, utc_now_iso
+from backend.face_framing import compute_face_safe_framing
 from backend.image_pipeline import ImagePipeline, RenderParams, inspect_image_bytes, open_source_image
 from backend.quiet_hours import parse_hhmm, resolve_timezone
 from backend.synology_client import (
@@ -215,7 +216,9 @@ class SynologySyncService:
             offset += page_size
 
         now_iso = utc_now_iso()
+        palette = self.db.get_palette()
         records: list[dict[str, Any]] = []
+        predithered = 0
         for entry in selected:
             item_id = entry["item_id"]
             item = entry["raw"]
@@ -260,6 +263,42 @@ class SynologySyncService:
                 if not faces:
                     faces = parse_additional_person_faces(item)
 
+            # Pre-dither & pack 4bpp .bin + preview .png off the event loop so ESP32 wake-ups
+            # get an instant (<5 ms) cache hit without keeping Wi-Fi awake.
+            if cfg["face_safe_framing"]:
+                decision = compute_face_safe_framing(
+                    img_width=width,
+                    img_height=height,
+                    orientation=panel["orientation"],
+                    default_fit_mode=panel["fit_mode"],
+                    faces=faces,
+                    preferred_person_ids=cfg["person_ids"],
+                )
+                fit_mode = decision.fit_mode
+                crop_box = decision.crop_box
+            else:
+                fit_mode = panel["fit_mode"]
+                crop_box = None
+
+            render_params = RenderParams(
+                orientation=panel["orientation"],
+                fit_mode=fit_mode,
+                letterbox_color=panel["letterbox_color"],
+                rotation_deg=0,
+                crop_box=crop_box,
+                palette_rgb=palette,
+            )
+            try:
+                await asyncio.to_thread(
+                    self.pipeline.render_for_panel,
+                    photo_id=f"syno_{item_id}",
+                    original_path=cache_file,
+                    params=render_params,
+                )
+                predithered += 1
+            except Exception as exc:
+                logger.warning("Pre-dither failed for Synology item %s: %s", item_id, exc)
+
             records.append(
                 {
                     "item_id": item_id,
@@ -283,6 +322,7 @@ class SynologySyncService:
         return {
             "panel_id": panel_id,
             "synced": len(records),
+            "predithered": predithered,
             "skipped_raw": skipped_raw,
             "skipped_excluded": skipped_excluded,
             "skipped_orientation": skipped_orientation,
@@ -396,8 +436,19 @@ class SynologySyncService:
 
     def _prune_unused_cache(self) -> None:
         referenced = self.db.get_all_referenced_synology_cache_paths()
+        active_item_ids = {Path(p).stem for p in referenced}
         for f in self.synology_cache_dir.glob("*.jpg"):
             if str(f) not in referenced:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+        # Also prune orphaned pre-dithered .bin/.png renders for Synology items no longer in any feed
+        for f in self.pipeline.cache_dir.glob("syno_*"):
+            if not f.is_file():
+                continue
+            parts = f.stem.split("_")
+            if len(parts) >= 3 and parts[0] == "syno" and parts[1] not in active_item_ids:
                 try:
                     f.unlink()
                 except OSError:

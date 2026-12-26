@@ -147,8 +147,14 @@ def test_synology_sync_exclusions_offline_mqtt_and_import_to_library(tmp_path: P
         assert sync_res.status_code == 200
         summary = sync_res.json()
         assert summary["synced"] == 3
+        assert summary["predithered"] == 3
         assert summary["skipped_raw"] == 1
         assert summary["skipped_burst"] == 1
+
+        # Verify all 3 synced items were eagerly pre-dithered into .bin + .png cache files
+        cached_bins = sorted(app.state.pipeline.cache_dir.glob("syno_*.bin"))
+        assert len(cached_bins) == 3
+        assert all(f.stat().st_size == 192_000 for f in cached_bins)
 
         # Verify items, framing decisions, and 7-color E-Ink previews
         feed = client.get(f"/api/panels/{p_syno['id']}/synology/items").json()
@@ -206,3 +212,9 @@ def test_synology_sync_exclusions_offline_mqtt_and_import_to_library(tmp_path: P
         # 7. Restore excluded item 205
         assert client.delete(f"/api/panels/{p_syno['id']}/synology/exclusions/205").status_code == 200
         assert len(client.get(f"/api/panels/{p_syno['id']}/synology/items").json()["exclusions"]) == 0
+
+        # 8. Clearing person_ids & syncing prunes orphaned Synology thumbnails and pre-dithered renders
+        client.patch(f"/api/panels/{p_syno['id']}", json={"source_config": {"person_ids": []}})
+        assert client.post(f"/api/panels/{p_syno['id']}/synology/sync").json()["synced"] == 0
+        assert list(app.state.pipeline.cache_dir.glob("syno_*")) == []
+        assert list(cfg.synology_cache_dir.glob("*.jpg")) == []
