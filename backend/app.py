@@ -1,0 +1,567 @@
+"""FastAPI application, REST endpoints, lifespan, and static SPA hosting."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import mimetypes
+import re
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+from zoneinfo import available_timezones
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+from backend.auth import AuthManager
+from backend.config import AppConfig, DEFAULT_PALETTE_RGB, normalize_palette
+from backend.database import Database
+from backend.image_pipeline import (
+    SUPPORTED_EXTENSIONS,
+    ImagePipeline,
+    RenderParams,
+    inspect_image_bytes,
+)
+from backend.mqtt_service import MQTTPanelService
+from backend.queue_engine import QueueEngine
+from backend.quiet_hours import resolve_timezone
+
+logger = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).parent / "static"
+PANEL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+# ── Pydantic Request Models ──────────────────────────────────────────────────
+
+
+class LoginRequest(BaseModel):
+    password: str
+
+
+class CropBoxModel(BaseModel):
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    w: float = Field(gt=0.0, le=1.0)
+    h: float = Field(gt=0.0, le=1.0)
+
+
+class PhotoUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    rotation_deg: int | None = None
+    crop_landscape: CropBoxModel | None = None
+    crop_portrait: CropBoxModel | None = None
+    clear_crop_landscape: bool = False
+    clear_crop_portrait: bool = False
+
+    @field_validator("rotation_deg")
+    @classmethod
+    def check_rotation(cls, v: int | None) -> int | None:
+        if v is not None and v % 90 != 0:
+            raise ValueError("rotation_deg must be a multiple of 90")
+        return v
+
+
+class PanelCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    display_name: str | None = Field(default=None, max_length=100)
+    refresh_minutes: int = Field(default=60, ge=1, le=10080)
+    orientation: Literal[0, 90, 180, 270] = 0
+    fit_mode: Literal["crop", "letterbox"] = "crop"
+    letterbox_color: Literal["white", "black"] = "white"
+    playback_mode: Literal["in_order", "shuffle", "newest_first"] = "in_order"
+    quiet_hours_enabled: bool = False
+    quiet_start: str = "22:00"
+    quiet_end: str = "07:00"
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, v: str) -> str:
+        s = v.strip()
+        if not PANEL_NAME_RE.match(s):
+            raise ValueError("Panel MQTT name may only contain letters, digits, '_', '-', and '.'")
+        return s
+
+    @field_validator("quiet_start", "quiet_end")
+    @classmethod
+    def check_hhmm(cls, v: str) -> str:
+        if not HHMM_RE.match(v):
+            raise ValueError("Time must be HH:MM (24-hour)")
+        return v
+
+
+class PanelUpdateRequest(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=100)
+    status: Literal["active", "pending"] | None = None
+    source_type: Literal["manual", "synology_people"] | None = None
+    source_config: dict[str, Any] | None = None
+    playback_mode: Literal["in_order", "shuffle", "newest_first"] | None = None
+    refresh_minutes: int | None = Field(default=None, ge=1, le=10080)
+    quiet_hours_enabled: bool | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    orientation: Literal[0, 90, 180, 270] | None = None
+    fit_mode: Literal["crop", "letterbox"] | None = None
+    letterbox_color: Literal["white", "black"] | None = None
+    pinned_photo_id: str | None = None
+    clear_pin: bool = False
+    next_photo_id: str | None = None
+    clear_next: bool = False
+
+    @field_validator("quiet_start", "quiet_end")
+    @classmethod
+    def check_hhmm(cls, v: str | None) -> str | None:
+        if v is not None and not HHMM_RE.match(v):
+            raise ValueError("Time must be HH:MM (24-hour)")
+        return v
+
+
+class QueueAddRequest(BaseModel):
+    photo_ids: list[str]
+
+
+class QueueReorderRequest(BaseModel):
+    photo_ids: list[str]
+
+
+class SettingsUpdateRequest(BaseModel):
+    timezone: str | None = None
+    palette_rgb: dict[str, list[int]] | None = None
+    reset_palette: bool = False
+
+
+# ── App Factory ──────────────────────────────────────────────────────────────
+
+
+def create_app(config: AppConfig | None = None) -> FastAPI:
+    cfg = config or AppConfig()
+    cfg.ensure_dirs()
+
+    db = Database(cfg.db_path, default_timezone=cfg.default_timezone)
+    pipeline = ImagePipeline(cfg.cache_dir)
+    queue_engine = QueueEngine()
+    auth = AuthManager(cfg.admin_password, db)
+    mqtt_cfg = cfg.load_mqtt_config() if cfg.mqtt_enabled else None
+    mqtt_service = MQTTPanelService(
+        db=db,
+        pipeline=pipeline,
+        queue_engine=queue_engine,
+        mqtt_config=mqtt_cfg,
+        enabled=cfg.mqtt_enabled,
+    )
+    executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="img-worker")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        imported = db.import_legacy_panels(cfg.legacy_panel_dir)
+        if imported:
+            logger.info("Imported legacy panel configs: %s", imported)
+        mqtt_service.start()
+        try:
+            yield
+        finally:
+            mqtt_service.stop()
+            executor.shutdown(wait=False)
+
+    app = FastAPI(title="E-Ink PhotoFrame Backend", version="2.0.0", lifespan=lifespan)
+    app.state.config = cfg
+    app.state.db = db
+    app.state.pipeline = pipeline
+    app.state.queue_engine = queue_engine
+    app.state.auth = auth
+    app.state.mqtt = mqtt_service
+
+    def require_auth(request: Request) -> None:
+        auth.require(request)
+
+    # ── Health & Auth ────────────────────────────────────────────────────────
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "mqtt": mqtt_service.status()}
+
+    @app.get("/api/auth/status")
+    def auth_status(request: Request) -> dict[str, Any]:
+        return auth.status_payload(request)
+
+    @app.post("/api/auth/login")
+    def auth_login(body: LoginRequest, response: Response) -> dict[str, Any]:
+        if not auth.verify_password(body.password):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password")
+        if auth.enabled:
+            auth.set_cookie(response)
+        return {"auth_enabled": auth.enabled, "authenticated": True}
+
+    @app.post("/api/auth/logout")
+    def auth_logout(response: Response) -> dict[str, Any]:
+        auth.clear_cookie(response)
+        return {"auth_enabled": auth.enabled, "authenticated": not auth.enabled}
+
+    # ── Photos ───────────────────────────────────────────────────────────────
+
+    @app.get("/api/photos", dependencies=[Depends(require_auth)])
+    def list_photos() -> list[dict[str, Any]]:
+        return db.list_photos()
+
+    @app.post("/api/photos/upload", dependencies=[Depends(require_auth)])
+    async def upload_photos(
+        files: list[UploadFile] = File(...),
+        add_to_all: bool = Form(False),
+        panel_ids: str = Form("[]"),
+    ) -> dict[str, Any]:
+        if not files:
+            raise HTTPException(status_code=400, detail="No files provided")
+
+        try:
+            target_panel_ids = json.loads(panel_ids) if panel_ids else []
+            if not isinstance(target_panel_ids, list):
+                target_panel_ids = []
+        except json.JSONDecodeError:
+            target_panel_ids = []
+
+        loop = asyncio.get_running_loop()
+        created: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+
+        for upload in files:
+            orig_name = Path(upload.filename or "photo.jpg").name
+            ext = Path(orig_name).suffix.lower() or ".jpg"
+            if ext not in SUPPORTED_EXTENSIONS:
+                errors.append({"filename": orig_name, "error": f"Unsupported file type '{ext}'"})
+                continue
+            raw_bytes = await upload.read()
+            if not raw_bytes:
+                errors.append({"filename": orig_name, "error": "Empty file"})
+                continue
+
+            try:
+                width, height, taken_at = await loop.run_in_executor(
+                    executor, inspect_image_bytes, raw_bytes
+                )
+            except Exception as exc:
+                errors.append({"filename": orig_name, "error": f"Invalid image: {exc}"})
+                continue
+
+            photo_id = uuid.uuid4().hex
+            dest = cfg.originals_dir / f"{photo_id}{ext}"
+            dest.write_bytes(raw_bytes)
+            mime_type = upload.content_type or mimetypes.guess_type(orig_name)[0] or "image/jpeg"
+            title = Path(orig_name).stem or photo_id[:8]
+
+            photo = db.create_photo(
+                photo_id=photo_id,
+                title=title,
+                original_filename=orig_name,
+                storage_path=str(dest),
+                mime_type=mime_type,
+                width=width,
+                height=height,
+                taken_at=taken_at,
+            )
+            # Pre-warm default landscape preview in background thread
+            palette = db.get_palette()
+            await loop.run_in_executor(
+                executor,
+                lambda p=photo, pal=palette: pipeline.render_for_panel(
+                    photo_id=p["id"],
+                    original_path=Path(p["storage_path"]),
+                    params=RenderParams(orientation=0, palette_rgb=pal),
+                ),
+            )
+            created.append(photo)
+
+        created_ids = [p["id"] for p in created]
+        if created_ids:
+            if add_to_all:
+                db.add_photos_to_all_active_panels(created_ids)
+            elif target_panel_ids:
+                for pid in target_panel_ids:
+                    if db.get_panel(str(pid)) is not None:
+                        db.add_photos_to_panel(str(pid), created_ids)
+
+        # Reload with updated panel_ids
+        refreshed = [db.get_photo(pid) for pid in created_ids]
+        return {
+            "uploaded": [p for p in refreshed if p is not None],
+            "errors": errors,
+        }
+
+    @app.get("/api/photos/{photo_id}", dependencies=[Depends(require_auth)])
+    def get_photo(photo_id: str) -> dict[str, Any]:
+        photo = db.get_photo(photo_id)
+        if photo is None:
+            raise HTTPException(status_code=404, detail="Photo not found")
+        return photo
+
+    @app.patch("/api/photos/{photo_id}", dependencies=[Depends(require_auth)])
+    def update_photo(photo_id: str, body: PhotoUpdateRequest) -> dict[str, Any]:
+        existing = db.get_photo(photo_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Photo not found")
+
+        crop_land: Any = ...
+        if body.clear_crop_landscape:
+            crop_land = None
+        elif body.crop_landscape is not None:
+            crop_land = body.crop_landscape.model_dump()
+
+        crop_port: Any = ...
+        if body.clear_crop_portrait:
+            crop_port = None
+        elif body.crop_portrait is not None:
+            crop_port = body.crop_portrait.model_dump()
+
+        updated = db.update_photo(
+            photo_id,
+            title=body.title,
+            rotation_deg=body.rotation_deg,
+            crop_landscape=crop_land,
+            crop_portrait=crop_port,
+        )
+        pipeline.invalidate_photo(photo_id)
+        assert updated is not None
+        return updated
+
+    @app.delete("/api/photos/{photo_id}", dependencies=[Depends(require_auth)])
+    def delete_photo(photo_id: str) -> dict[str, Any]:
+        deleted = db.delete_photo(photo_id)
+        if deleted is None:
+            raise HTTPException(status_code=404, detail="Photo not found")
+        pipeline.invalidate_photo(photo_id)
+        orig = Path(deleted["storage_path"])
+        if orig.is_file():
+            try:
+                orig.unlink()
+            except OSError:
+                pass
+        return {"deleted": photo_id}
+
+    @app.get("/api/photos/{photo_id}/original", dependencies=[Depends(require_auth)])
+    async def get_photo_original(photo_id: str) -> Response:
+        photo = db.get_photo(photo_id)
+        if photo is None:
+            raise HTTPException(status_code=404, detail="Photo not found")
+        path = Path(photo["storage_path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Original file missing")
+        # Convert HEIC/TIFF to JPEG on the fly so every browser can render it in <img>
+        if path.suffix.lower() in (".heic", ".heif", ".tif", ".tiff", ".bmp"):
+            loop = asyncio.get_running_loop()
+
+            def _to_jpeg() -> bytes:
+                import io
+                from backend.image_pipeline import open_source_image
+
+                img = open_source_image(path)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=92)
+                return buf.getvalue()
+
+            data = await loop.run_in_executor(executor, _to_jpeg)
+            return Response(content=data, media_type="image/jpeg")
+        return FileResponse(path, media_type=photo["mime_type"])
+
+    @app.get("/api/photos/{photo_id}/preview", dependencies=[Depends(require_auth)])
+    async def get_photo_preview(
+        photo_id: str,
+        orientation: int = Query(0),
+        fit_mode: Literal["crop", "letterbox"] = Query("crop"),
+        letterbox_color: Literal["white", "black"] = Query("white"),
+        rotation_deg: int | None = Query(None),
+        crop: str | None = Query(None, description="Optional JSON {x,y,w,h} override for live editor preview"),
+    ) -> Response:
+        if orientation not in (0, 90, 180, 270):
+            raise HTTPException(status_code=400, detail="orientation must be 0, 90, 180, or 270")
+        photo = db.get_photo(photo_id)
+        if photo is None:
+            raise HTTPException(status_code=404, detail="Photo not found")
+        path = Path(photo["storage_path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Original file missing")
+
+        use_cache = rotation_deg is None and crop is None
+        eff_rotation = photo["rotation_deg"] if rotation_deg is None else (rotation_deg % 360)
+        is_portrait = orientation in (90, 270)
+        if crop is not None:
+            try:
+                eff_crop = json.loads(crop) if crop else None
+            except json.JSONDecodeError:
+                raise HTTPException(status_code=400, detail="Invalid crop JSON")
+        else:
+            eff_crop = photo["crop_portrait"] if is_portrait else photo["crop_landscape"]
+
+        params = RenderParams(
+            orientation=orientation,
+            fit_mode=fit_mode,
+            letterbox_color=letterbox_color,
+            rotation_deg=eff_rotation,
+            crop_box=eff_crop,
+            palette_rgb=db.get_palette(),
+        )
+        loop = asyncio.get_running_loop()
+        png_bytes = await loop.run_in_executor(
+            executor,
+            lambda: pipeline.render_preview_bytes(
+                photo_id=photo_id,
+                original_path=path,
+                params=params,
+                use_cache=use_cache,
+            ),
+        )
+        headers = {"Cache-Control": "no-store"} if not use_cache else {"Cache-Control": "private, max-age=10"}
+        return Response(content=png_bytes, media_type="image/png", headers=headers)
+
+    # ── Panels & Queues ──────────────────────────────────────────────────────
+
+    @app.get("/api/panels", dependencies=[Depends(require_auth)])
+    def list_panels() -> list[dict[str, Any]]:
+        return db.list_panels()
+
+    @app.post("/api/panels", status_code=201, dependencies=[Depends(require_auth)])
+    def create_panel(body: PanelCreateRequest) -> dict[str, Any]:
+        if db.get_panel_by_name(body.name) is not None:
+            raise HTTPException(status_code=409, detail=f"Panel '{body.name}' already exists")
+        return db.create_panel(
+            name=body.name,
+            display_name=body.display_name or body.name,
+            refresh_minutes=body.refresh_minutes,
+            orientation=body.orientation,
+            fit_mode=body.fit_mode,
+            letterbox_color=body.letterbox_color,
+            playback_mode=body.playback_mode,
+            quiet_hours_enabled=body.quiet_hours_enabled,
+            quiet_start=body.quiet_start,
+            quiet_end=body.quiet_end,
+        )
+
+    @app.get("/api/panels/{panel_id}", dependencies=[Depends(require_auth)])
+    def get_panel(panel_id: str) -> dict[str, Any]:
+        panel = db.get_panel(panel_id)
+        if panel is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        panel["queue"] = db.get_panel_queue(panel_id)
+        panel["logs"] = db.get_panel_transfer_logs(panel_id, limit=25)
+        return panel
+
+    @app.patch("/api/panels/{panel_id}", dependencies=[Depends(require_auth)])
+    def update_panel(panel_id: str, body: PanelUpdateRequest) -> dict[str, Any]:
+        existing = db.get_panel(panel_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        fields = body.model_dump(exclude_none=True, exclude={"clear_pin", "clear_next"})
+        if body.clear_pin:
+            fields["pinned_photo_id"] = None
+        if body.clear_next:
+            fields["next_photo_id"] = None
+        if "pinned_photo_id" in fields and fields["pinned_photo_id"] is not None:
+            if db.get_photo(fields["pinned_photo_id"]) is None:
+                raise HTTPException(status_code=404, detail="Pinned photo not found")
+        if "next_photo_id" in fields and fields["next_photo_id"] is not None:
+            if db.get_photo(fields["next_photo_id"]) is None:
+                raise HTTPException(status_code=404, detail="Next photo not found")
+        updated = db.update_panel(panel_id, fields)
+        assert updated is not None
+        return updated
+
+    @app.post("/api/panels/{panel_id}/approve", dependencies=[Depends(require_auth)])
+    def approve_panel(panel_id: str) -> dict[str, Any]:
+        panel = db.get_panel(panel_id)
+        if panel is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        updated = db.update_panel(panel_id, {"status": "active"})
+        assert updated is not None
+        return updated
+
+    @app.delete("/api/panels/{panel_id}", dependencies=[Depends(require_auth)])
+    def delete_panel(panel_id: str) -> dict[str, Any]:
+        if not db.delete_panel(panel_id):
+            raise HTTPException(status_code=404, detail="Panel not found")
+        return {"deleted": panel_id}
+
+    @app.get("/api/panels/{panel_id}/queue", dependencies=[Depends(require_auth)])
+    def get_panel_queue(panel_id: str) -> list[dict[str, Any]]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        return db.get_panel_queue(panel_id)
+
+    @app.post("/api/panels/{panel_id}/queue", dependencies=[Depends(require_auth)])
+    def add_to_panel_queue(panel_id: str, body: QueueAddRequest) -> list[dict[str, Any]]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        valid_ids = [pid for pid in body.photo_ids if db.get_photo(pid) is not None]
+        return db.add_photos_to_panel(panel_id, valid_ids)
+
+    @app.put("/api/panels/{panel_id}/queue/order", dependencies=[Depends(require_auth)])
+    def reorder_panel_queue(panel_id: str, body: QueueReorderRequest) -> list[dict[str, Any]]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        return db.reorder_panel_queue(panel_id, body.photo_ids)
+
+    @app.delete("/api/panels/{panel_id}/queue/{photo_id}", dependencies=[Depends(require_auth)])
+    def remove_from_panel_queue(panel_id: str, photo_id: str) -> list[dict[str, Any]]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        return db.remove_photo_from_panel(panel_id, photo_id)
+
+    @app.get("/api/panels/{panel_id}/logs", dependencies=[Depends(require_auth)])
+    def get_panel_logs(panel_id: str, limit: int = Query(30, ge=1, le=200)) -> list[dict[str, Any]]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        return db.get_panel_transfer_logs(panel_id, limit=limit)
+
+    # ── Settings ─────────────────────────────────────────────────────────────
+
+    @app.get("/api/settings", dependencies=[Depends(require_auth)])
+    def get_settings() -> dict[str, Any]:
+        return {
+            "timezone": db.get_timezone(),
+            "palette_rgb": db.get_palette(),
+            "default_palette_rgb": DEFAULT_PALETTE_RGB,
+            "mqtt": mqtt_service.status(),
+            "synology": {
+                "implemented": False,
+                "status": "planned_phase_2",
+                "description": "Synology Photos people feed (Personal & Shared spaces) will connect via DSM /webapi/entry.cgi.",
+            },
+        }
+
+    @app.patch("/api/settings", dependencies=[Depends(require_auth)])
+    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+        if body.timezone is not None:
+            tz_clean = body.timezone.strip()
+            if tz_clean not in available_timezones() and tz_clean != "UTC":
+                raise HTTPException(status_code=400, detail=f"Unknown timezone '{tz_clean}'")
+            resolve_timezone(tz_clean)
+            db.set_timezone(tz_clean)
+        if body.reset_palette:
+            db.set_palette(DEFAULT_PALETTE_RGB)
+            pipeline.invalidate_all()
+        elif body.palette_rgb is not None:
+            db.set_palette(normalize_palette(body.palette_rgb))
+            pipeline.invalidate_all()
+        return get_settings()
+
+    # ── Static Frontend SPA ──────────────────────────────────────────────────
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+        @app.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(STATIC_DIR / "index.html")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa_fallback(full_path: str) -> Response:
+            if full_path.startswith("api/"):
+                return JSONResponse({"detail": "Not found"}, status_code=404)
+            return FileResponse(STATIC_DIR / "index.html")
+
+    return app
+

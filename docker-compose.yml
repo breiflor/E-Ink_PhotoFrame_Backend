@@ -21,8 +21,18 @@ services:
     restart: unless-stopped
     depends_on:
       - mosquitto
+    ports:
+      # Web UI & REST API (LAN / VPN access)
+      - "8081:8081"
+    environment:
+      - TZ=${TZ:-Europe/Berlin}
+      # Optional: set a password to require login on the Web UI (leave empty for open LAN/VPN access)
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - DATA_DIR=/app/data
+      - CONFIG_DIR=/app/config
+      - LEGACY_PANEL_DIR=/app/eink_panel_storage
     volumes:
-      - ./config:/app/config
-      - ./storage:/app/storage
-      - ./eink_panel_storage:/app/eink_panel_storage
-      - ./sync_folder:/app/sync_folder
+      - ./config:/app/config:ro
+      - ./data:/app/data
+      # Optional: keeps one-time import working if migrating from v1 panel JSON files
+      - ./eink_panel_storage:/app/eink_panel_storage:ro

@@ -1,1 +1,43 @@
-# E-Ink_PhotoFrame_Backend
+# E-Ink PhotoFrame Backend (v2)
+
+Self-hosted FastAPI + SQLite backend, Web UI, and MQTT image server for 7-color ACeP ESP32 E-Ink photo frames (`800×480`, `GxEPD2_730c`).
+
+## Features
+- **Zero firmware changes required:** Uses the existing MQTT protocol (`Eink_frame/<name>/{get_image,ack,reset,send_image}`, 8×48,000 uppercase hex chunks + part 9 config JSON).
+- **Responsive Web UI (`:8081`):**
+  - Bulk drag-and-drop photo uploads from phone or desktop (JPEG, PNG, WebP, iPhone HEIC with EXIF auto-orientation) with a one-click **"Add to all active panels"** option.
+  - Preserves original photos and provides an interactive **Crop & Rotate Editor** (separate Landscape `800×480` and Portrait `480×800` crop boxes) with **live 7-color E-Ink Floyd-Steinberg dither preview**.
+  - Per-panel **Manual Queue** with drag-to-reorder, playback modes (`In Order`, `Shuffle`, `Newest First`), **Show Next**, and **Pin** overrides.
+  - Per-panel settings: refresh interval, **Quiet Hours** (server computes overnight sleep duration to save battery), display orientation (`0°/90°/180°/270°`), and fit mode (`Center Crop` vs. `Letterbox`).
+  - **Auto-discovery** of newly powered-on MQTT panels (surfaced as *Pending* in the dashboard) plus manual panel creation and live transfer logs.
+  - Optional single-password Web UI authentication via `ADMIN_PASSWORD`.
+- **Fast C-speed image pipeline:** Powered by Pillow + `pillow-heif` + vectorized NumPy nibble packing using the hardware-calibrated 7-color ACeP palette.
+- **Phase 2 ready:** Clean `PhotoSource` abstraction for adding a dedicated **Synology Photos People Feed** queue mode per panel.
+
+## Quick Start (Docker Compose on Synology NAS)
+
+1. Copy [config/mqtt_config1.cfg.example](config/mqtt_config1.cfg.example) to `config/mqtt_config1.cfg` and set your Mosquitto credentials.
+2. Ensure `mosquitto/config/passwd` and TLS certificates in `mosquitto/certs/` are configured (same as v1).
+3. Start the stack:
+   ```sh
+   docker compose up -d --build
+   ```
+4. Open the Web UI at `http://<nas-ip>:8081`.
+
+### Environment Variables
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TZ` | `Europe/Berlin` | Timezone used for Quiet Hours calculations |
+| `ADMIN_PASSWORD` | *(empty)* | Set to enable cookie-based Web UI login; leave empty for open LAN/VPN access |
+| `PORT` | `8081` | HTTP port for Web UI and REST API |
+| `DATA_DIR` | `/app/data` | Persistent storage for `photoframe.db`, `originals/`, and `cache/` |
+| `CONFIG_DIR` | `/app/config` | Directory containing `mqtt_config1.cfg` |
+| `MQTT_BROKER` / `MQTT_PORT` / `MQTT_TLS` / `MQTT_USER` / `MQTT_PASSWORD` | *(from `mqtt_config1.cfg`)* | Optional environment overrides for MQTT broker connection |
+
+Existing v1 panel JSON files mounted at `./eink_panel_storage` are automatically imported on first startup.
+
+## Running Tests Locally
+```sh
+pip install -r requirements.txt pytest httpx
+./run_tests.sh
+```
