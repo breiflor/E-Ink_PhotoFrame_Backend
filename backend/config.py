@@ -74,10 +74,19 @@ class AppConfig:
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
 
+    @property
+    def synology_cache_dir(self) -> Path:
+        return self.data_dir / "synology_cache"
+
+    @property
+    def synology_connection_path(self) -> Path:
+        return self.data_dir / "synology_connection.json"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.originals_dir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.synology_cache_dir.mkdir(parents=True, exist_ok=True)
 
     def load_mqtt_config(self) -> MqttConfig | None:
         """Load MQTT settings from environment variables or config/mqtt_config1.cfg."""

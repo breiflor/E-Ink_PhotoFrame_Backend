@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.auth import AuthManager
 from backend.config import AppConfig, DEFAULT_PALETTE_RGB, normalize_palette
 from backend.database import Database
+from backend.face_framing import compute_face_safe_framing
 from backend.image_pipeline import (
     SUPPORTED_EXTENSIONS,
     ImagePipeline,
@@ -31,6 +32,13 @@ from backend.image_pipeline import (
 from backend.mqtt_service import MQTTPanelService
 from backend.queue_engine import QueueEngine
 from backend.quiet_hours import resolve_timezone
+from backend.synology_client import (
+    SynologyClient,
+    SynologyConnectionStore,
+    SynologyError,
+    SynologySessionExpiredError,
+)
+from backend.synology_sync import SynologySyncService, normalize_synology_source_config
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +143,36 @@ class SettingsUpdateRequest(BaseModel):
     timezone: str | None = None
     palette_rgb: dict[str, list[int]] | None = None
     reset_palette: bool = False
+    synology_sync_time: str | None = None
+
+    @field_validator("synology_sync_time")
+    @classmethod
+    def check_sync_hhmm(cls, v: str | None) -> str | None:
+        if v is not None and not HHMM_RE.match(v):
+            raise ValueError("synology_sync_time must be HH:MM (24-hour)")
+        return v
+
+
+class SynologyLoginRequest(BaseModel):
+    nas_url: str = Field(min_length=4, max_length=255)
+    account: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+    otp: str = ""
+    verify_tls: bool = True
+
+
+class SynologyImportRequest(BaseModel):
+    panel_ids: list[str] = Field(default_factory=list)
+    add_to_all: bool = False
 
 
 # ── App Factory ──────────────────────────────────────────────────────────────
 
 
-def create_app(config: AppConfig | None = None) -> FastAPI:
+def create_app(
+    config: AppConfig | None = None,
+    synology_transport: Any = None,
+) -> FastAPI:
     cfg = config or AppConfig()
     cfg.ensure_dirs()
 
@@ -148,6 +180,15 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     pipeline = ImagePipeline(cfg.cache_dir)
     queue_engine = QueueEngine()
     auth = AuthManager(cfg.admin_password, db)
+    syno_store = SynologyConnectionStore(cfg.synology_connection_path)
+    syno_client = SynologyClient(syno_store, transport=synology_transport)
+    syno_sync = SynologySyncService(
+        db=db,
+        client=syno_client,
+        pipeline=pipeline,
+        originals_dir=cfg.originals_dir,
+        synology_cache_dir=cfg.synology_cache_dir,
+    )
     mqtt_cfg = cfg.load_mqtt_config() if cfg.mqtt_enabled else None
     mqtt_service = MQTTPanelService(
         db=db,
@@ -164,19 +205,30 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if imported:
             logger.info("Imported legacy panel configs: %s", imported)
         mqtt_service.start()
+        stop_event = asyncio.Event()
+        scheduler_task = asyncio.create_task(syno_sync.run_daily_scheduler(stop_event))
         try:
             yield
         finally:
+            stop_event.set()
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
             mqtt_service.stop()
             executor.shutdown(wait=False)
 
-    app = FastAPI(title="E-Ink PhotoFrame Backend", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="E-Ink PhotoFrame Backend", version="2.1.0", lifespan=lifespan)
     app.state.config = cfg
     app.state.db = db
     app.state.pipeline = pipeline
     app.state.queue_engine = queue_engine
     app.state.auth = auth
     app.state.mqtt = mqtt_service
+    app.state.synology_store = syno_store
+    app.state.synology_client = syno_client
+    app.state.synology_sync = syno_sync
 
     def require_auth(request: Request) -> None:
         auth.require(request)
@@ -460,6 +512,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             fields["pinned_photo_id"] = None
         if body.clear_next:
             fields["next_photo_id"] = None
+        if "source_config" in fields:
+            fields["source_config"] = normalize_synology_source_config(fields["source_config"])
         if "pinned_photo_id" in fields and fields["pinned_photo_id"] is not None:
             if db.get_photo(fields["pinned_photo_id"]) is None:
                 raise HTTPException(status_code=404, detail="Pinned photo not found")
@@ -516,6 +570,208 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Panel not found")
         return db.get_panel_transfer_logs(panel_id, limit=limit)
 
+    # ── Synology Photos (Shared Space) ───────────────────────────────────────
+
+    def _synology_status_payload() -> dict[str, Any]:
+        payload = syno_store.public_status()
+        payload["sync_time"] = str(db.get_setting("synology_sync_time", "03:00") or "03:00")
+        payload["last_sync_at"] = db.get_setting("synology_last_sync_at")
+        payload["last_sync_error"] = db.get_setting("synology_last_sync_error")
+        return payload
+
+    @app.get("/api/synology/status", dependencies=[Depends(require_auth)])
+    def synology_status() -> dict[str, Any]:
+        return _synology_status_payload()
+
+    @app.post("/api/synology/login", dependencies=[Depends(require_auth)])
+    async def synology_login(body: SynologyLoginRequest) -> dict[str, Any]:
+        try:
+            await syno_client.login(
+                nas_url=body.nas_url,
+                account=body.account,
+                password=body.password,
+                otp=body.otp,
+                verify_tls=body.verify_tls,
+            )
+            people = await syno_sync.sync_people()
+            db.set_setting("synology_last_sync_error", None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except SynologySessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except SynologyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        payload = _synology_status_payload()
+        payload["people_count"] = len(people)
+        return payload
+
+    @app.post("/api/synology/logout", dependencies=[Depends(require_auth)])
+    async def synology_logout() -> dict[str, Any]:
+        await syno_client.logout()
+        return _synology_status_payload()
+
+    @app.get("/api/synology/people", dependencies=[Depends(require_auth)])
+    async def synology_people(refresh: bool = Query(False)) -> list[dict[str, Any]]:
+        if refresh:
+            try:
+                return await syno_sync.sync_people()
+            except SynologySessionExpiredError as exc:
+                raise HTTPException(status_code=401, detail=str(exc))
+            except SynologyError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        cached = db.list_synology_people()
+        if cached or not syno_store.public_status()["connected"]:
+            return cached
+        try:
+            return await syno_sync.sync_people()
+        except SynologyError:
+            return cached
+
+    @app.get("/api/synology/person-thumb/{person_id}", dependencies=[Depends(require_auth)])
+    async def synology_person_thumb(person_id: int) -> Response:
+        person = db.get_synology_person(person_id)
+        if person is None:
+            raise HTTPException(status_code=404, detail="Person not found")
+        try:
+            data, ct = await syno_client.download_thumbnail(
+                unit_id=int(person["cover_unit_id"] or person_id),
+                cache_key=str(person.get("cover_cache_key") or ""),
+                sizes=("sm", "m"),
+                thumb_type="person",
+            )
+        except SynologySessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except SynologyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return Response(content=data, media_type=ct, headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/synology/sync", dependencies=[Depends(require_auth)])
+    async def synology_sync_all() -> dict[str, Any]:
+        return await syno_sync.sync_all_panels()
+
+    @app.get("/api/panels/{panel_id}/synology/items", dependencies=[Depends(require_auth)])
+    def get_panel_synology_items(panel_id: str) -> dict[str, Any]:
+        panel = db.get_panel(panel_id)
+        if panel is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        cfg_norm = normalize_synology_source_config(panel.get("source_config"))
+        items = db.get_panel_synology_items(panel_id, include_excluded=False)
+        exclusions = db.list_synology_exclusions(panel_id)
+        enriched = []
+        for it in items:
+            in_lib = db.find_photo_by_external_id("synology", str(it["item_id"])) is not None
+            decision = (
+                compute_face_safe_framing(
+                    img_width=it["width"],
+                    img_height=it["height"],
+                    orientation=panel["orientation"],
+                    default_fit_mode=panel["fit_mode"],
+                    faces=it.get("faces") or [],
+                    preferred_person_ids=cfg_norm["person_ids"],
+                )
+                if cfg_norm["face_safe_framing"]
+                else None
+            )
+            enriched.append(
+                {
+                    **it,
+                    "in_library": in_lib,
+                    "framing_mode": decision.fit_mode if decision else panel["fit_mode"],
+                    "framing_reason": decision.reason if decision else "panel_default",
+                }
+            )
+        return {
+            "source_config": cfg_norm,
+            "items": enriched,
+            "exclusions": exclusions,
+        }
+
+    @app.post("/api/panels/{panel_id}/synology/sync", dependencies=[Depends(require_auth)])
+    async def sync_panel_synology(panel_id: str) -> dict[str, Any]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        try:
+            return await syno_sync.sync_panel(panel_id)
+        except SynologySessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except SynologyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/panels/{panel_id}/synology/items/{item_id}/preview", dependencies=[Depends(require_auth)])
+    async def get_synology_item_preview(panel_id: str, item_id: int) -> Response:
+        panel = db.get_panel(panel_id)
+        if panel is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        item = db.get_panel_synology_item(panel_id, item_id)
+        if item is None or not item.get("cached_path"):
+            raise HTTPException(status_code=404, detail="Synology feed item not found")
+        cached_path = Path(item["cached_path"])
+        if not cached_path.is_file():
+            raise HTTPException(status_code=404, detail="Cached thumbnail missing")
+
+        cfg_norm = normalize_synology_source_config(panel.get("source_config"))
+        if cfg_norm["face_safe_framing"]:
+            decision = compute_face_safe_framing(
+                img_width=item["width"],
+                img_height=item["height"],
+                orientation=panel["orientation"],
+                default_fit_mode=panel["fit_mode"],
+                faces=item.get("faces") or [],
+                preferred_person_ids=cfg_norm["person_ids"],
+            )
+            fit_mode = decision.fit_mode
+            crop_box = decision.crop_box
+        else:
+            fit_mode = panel["fit_mode"]
+            crop_box = None
+
+        params = RenderParams(
+            orientation=panel["orientation"],
+            fit_mode=fit_mode,
+            letterbox_color=panel["letterbox_color"],
+            rotation_deg=0,
+            crop_box=crop_box,
+            palette_rgb=db.get_palette(),
+        )
+        loop = asyncio.get_running_loop()
+        png_bytes = await loop.run_in_executor(
+            executor,
+            lambda: pipeline.render_preview_bytes(
+                photo_id=f"syno_{item_id}",
+                original_path=cached_path,
+                params=params,
+                use_cache=True,
+            ),
+        )
+        return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "private, max-age=30"})
+
+    @app.post("/api/panels/{panel_id}/synology/items/{item_id}/exclude", dependencies=[Depends(require_auth)])
+    def exclude_panel_synology_item(panel_id: str, item_id: int) -> dict[str, Any]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        item = db.get_panel_synology_item(panel_id, item_id)
+        fname = item["filename"] if item else f"item_{item_id}"
+        db.exclude_synology_item(panel_id, item_id, fname)
+        return {"excluded": item_id}
+
+    @app.delete("/api/panels/{panel_id}/synology/exclusions/{item_id}", dependencies=[Depends(require_auth)])
+    def restore_panel_synology_item(panel_id: str, item_id: int) -> dict[str, Any]:
+        if db.get_panel(panel_id) is None:
+            raise HTTPException(status_code=404, detail="Panel not found")
+        db.unexclude_synology_item(panel_id, item_id)
+        return {"restored": item_id}
+
+    @app.post("/api/synology/items/{item_id}/import", dependencies=[Depends(require_auth)])
+    async def import_synology_item(item_id: int, body: SynologyImportRequest) -> dict[str, Any]:
+        try:
+            return await syno_sync.import_item_to_library(
+                item_id=item_id,
+                panel_ids=body.panel_ids,
+                add_to_all=body.add_to_all,
+            )
+        except SynologyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     # ── Settings ─────────────────────────────────────────────────────────────
 
     @app.get("/api/settings", dependencies=[Depends(require_auth)])
@@ -525,11 +781,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             "palette_rgb": db.get_palette(),
             "default_palette_rgb": DEFAULT_PALETTE_RGB,
             "mqtt": mqtt_service.status(),
-            "synology": {
-                "implemented": False,
-                "status": "planned_phase_2",
-                "description": "Synology Photos people feed (Personal & Shared spaces) will connect via DSM /webapi/entry.cgi.",
-            },
+            "synology": _synology_status_payload(),
         }
 
     @app.patch("/api/settings", dependencies=[Depends(require_auth)])
@@ -540,6 +792,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=f"Unknown timezone '{tz_clean}'")
             resolve_timezone(tz_clean)
             db.set_timezone(tz_clean)
+        if body.synology_sync_time is not None:
+            db.set_setting("synology_sync_time", body.synology_sync_time)
         if body.reset_palette:
             db.set_palette(DEFAULT_PALETTE_RGB)
             pipeline.invalidate_all()

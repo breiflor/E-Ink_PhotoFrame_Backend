@@ -1,4 +1,4 @@
-// Panels dashboard, pending panel approval, panel detail, queue management, and settings.
+// Panels dashboard, pending panel approval, panel detail, manual queue & Synology People Feed management.
 
 import { api, esc, formatRelative, formatTime, openModal, toast } from "./api.js";
 import { openCropEditor } from "./cropper.js";
@@ -26,22 +26,44 @@ function previewUrl(photoId, panel, bust = "") {
   return `/api/photos/${encodeURIComponent(photoId)}/preview?${qs}`;
 }
 
+function synologyPreviewUrl(panelId, itemId) {
+  return `/api/panels/${encodeURIComponent(panelId)}/synology/items/${encodeURIComponent(itemId)}/preview`;
+}
+
+function formatUnixDate(ts) {
+  if (!ts) return "";
+  const d = new Date(Number(ts) * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
 export async function renderPanelsView(root) {
   root.innerHTML = `<div class="muted">Loading panels…</div>`;
-  const panels = await api("/api/panels");
+  const [panels, synoStatus] = await Promise.all([api("/api/panels"), api("/api/synology/status")]);
   const pending = panels.filter((p) => p.status === "pending");
   const active = panels.filter((p) => p.status !== "pending");
+  const hasSynoPanel = active.some((p) => p.source_type === "synology_people");
 
   root.innerHTML = `
     <div class="page-header">
       <div>
         <h1>E-Ink Panels</h1>
-        <p class="muted small" style="margin:0.2rem 0 0;">Manage queues, refresh schedules, quiet hours, and orientation.</p>
+        <p class="muted small" style="margin:0.2rem 0 0;">Manage queues, Synology family feeds, refresh schedules, quiet hours, and orientation.</p>
       </div>
       <div class="row">
         <button type="button" class="btn btn-primary" id="btn-add-panel">+ Add Panel</button>
       </div>
     </div>
+
+    ${
+      synoStatus.status === "expired" && hasSynoPanel
+        ? `
+      <div class="alert-warn row-between" style="margin-bottom:1rem;">
+        <span class="small"><strong>Synology Photos session expired.</strong> Panels are continuing to shuffle cached family photos until you sign in again.</span>
+        <a href="#settings" class="btn btn-sm btn-primary">Re-login in Settings →</a>
+      </div>`
+        : ""
+    }
 
     ${
       pending.length
@@ -91,10 +113,18 @@ export async function renderPanelsView(root) {
                 : p.last_transfer_status === "ok"
                   ? `<span class="pill pill-success">Healthy</span>`
                   : `<span class="pill pill-muted">Waiting</span>`;
-            const sourcePill =
-              p.source_type === "synology_people"
-                ? `<span class="pill pill-accent">Synology Feed</span>`
-                : `<span class="pill pill-muted">${p.queue_count} in queue</span>`;
+            const isSyno = p.source_type === "synology_people";
+            const sourcePill = isSyno
+              ? `<span class="pill pill-accent">Synology Feed (${p.synology_feed_count ?? 0})</span>`
+              : `<span class="pill pill-muted">${p.queue_count} in queue</span>`;
+
+            let currentImgHtml = `<span class="muted small">${p.current_image_name ? esc(p.current_image_name) : "No photo displayed yet"}</span>`;
+            if (p.current_photo_id) {
+              currentImgHtml = `<img src="${previewUrl(p.current_photo_id, p)}" alt="${esc(p.current_image_name || "Current photo")}" loading="lazy" />`;
+            } else if (p.current_synology_item_id) {
+              currentImgHtml = `<img src="${synologyPreviewUrl(p.id, p.current_synology_item_id)}" alt="${esc(p.current_image_name || "Current photo")}" loading="lazy" />`;
+            }
+
             return `
             <article class="card panel-card">
               <div class="row-between">
@@ -109,16 +139,12 @@ export async function renderPanelsView(root) {
               </div>
 
               <a href="#panel/${esc(p.id)}" class="panel-preview-frame">
-                ${
-                  p.current_photo_id
-                    ? `<img src="${previewUrl(p.current_photo_id, p)}" alt="${esc(p.current_image_name || "Current photo")}" loading="lazy" />`
-                    : `<span class="muted small">${p.current_image_name ? esc(p.current_image_name) : "No photo displayed yet"}</span>`
-                }
+                ${currentImgHtml}
               </a>
 
               <dl class="panel-meta">
                 <div><dt>Refresh</dt><dd>${p.refresh_minutes} min${p.quiet_hours_enabled ? ` · Quiet ${esc(p.quiet_start)}–${esc(p.quiet_end)}` : ""}</dd></div>
-                <div><dt>Playback</dt><dd>${esc(PLAYBACK_LABELS[p.playback_mode] || p.playback_mode)}</dd></div>
+                <div><dt>Playback</dt><dd>${isSyno ? "Daily Sync · Shuffle" : esc(PLAYBACK_LABELS[p.playback_mode] || p.playback_mode)}</dd></div>
                 <div><dt>Last Seen</dt><dd title="${esc(formatTime(p.last_seen_at))}">${esc(formatRelative(p.last_seen_at))}</dd></div>
                 <div><dt>Next Wake</dt><dd title="${esc(formatTime(p.next_expected_wake_at))}">${esc(formatRelative(p.next_expected_wake_at))}</dd></div>
               </dl>
@@ -258,6 +284,8 @@ export async function renderPanelDetailView(root, panelId, activeTab = "queue") 
   }
 
   const refreshView = (tab = activeTab) => renderPanelDetailView(root, panelId, tab);
+  const isSyno = panel.source_type === "synology_people";
+  const tabCountLabel = isSyno ? `Synology Feed (${panel.synology_feed_count ?? 0})` : `Queue (${panel.queue.length})`;
 
   root.innerHTML = `
     <div class="page-header">
@@ -275,7 +303,7 @@ export async function renderPanelDetailView(root, panelId, activeTab = "queue") 
     </div>
 
     <div class="tabs">
-      <button type="button" class="tab-btn ${activeTab === "queue" ? "active" : ""}" data-tab="queue">Queue (${panel.queue.length})</button>
+      <button type="button" class="tab-btn ${activeTab === "queue" ? "active" : ""}" data-tab="queue">${tabCountLabel}</button>
       <button type="button" class="tab-btn ${activeTab === "settings" ? "active" : ""}" data-tab="settings">Panel Settings</button>
       <button type="button" class="tab-btn ${activeTab === "logs" ? "active" : ""}" data-tab="logs">Transfer Logs (${panel.logs.length})</button>
     </div>
@@ -293,12 +321,408 @@ export async function renderPanelDetailView(root, panelId, activeTab = "queue") 
   } else if (activeTab === "logs") {
     renderPanelLogsTab(content, panel);
   } else {
-    renderPanelQueueTab(content, panel, () => refreshView("queue"));
+    await renderPanelQueueTab(content, panel, () => refreshView("queue"));
   }
 }
 
-function renderPanelQueueTab(container, panel, reload) {
+async function renderPanelQueueTab(container, panel, reload) {
   const isManual = panel.source_type !== "synology_people";
+
+  container.innerHTML = `
+    <div class="stack">
+      <div class="card row-between">
+        <div>
+          <strong>Queue Source</strong>
+          <div class="small muted">Choose between this panel's manual photo queue or a dedicated Synology Photos family feed.</div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-sm ${isManual ? "btn-primary" : ""}" id="src-manual">Manual Queue</button>
+          <button type="button" class="btn btn-sm ${!isManual ? "btn-primary" : ""}" id="src-synology">Synology People Feed</button>
+        </div>
+      </div>
+      <div id="source-body"></div>
+    </div>
+  `;
+
+  container.querySelector("#src-manual").addEventListener("click", async () => {
+    if (isManual) return;
+    await api(`/api/panels/${encodeURIComponent(panel.id)}`, { method: "PATCH", body: { source_type: "manual" } });
+    reload();
+  });
+  container.querySelector("#src-synology").addEventListener("click", async () => {
+    if (!isManual) return;
+    await api(`/api/panels/${encodeURIComponent(panel.id)}`, { method: "PATCH", body: { source_type: "synology_people" } });
+    reload();
+  });
+
+  const body = container.querySelector("#source-body");
+  if (isManual) {
+    renderManualQueueBody(body, panel, reload);
+  } else {
+    await renderSynologyFeedBody(body, panel, reload);
+  }
+}
+
+// ── Synology People Feed Tab ─────────────────────────────────────────────────
+
+async function renderSynologyFeedBody(container, panel, reload) {
+  container.innerHTML = `<div class="muted">Loading Synology feed…</div>`;
+  const [synoStatus, people, feedData, allPanels] = await Promise.all([
+    api("/api/synology/status"),
+    api("/api/synology/people"),
+    api(`/api/panels/${encodeURIComponent(panel.id)}/synology/items`),
+    api("/api/panels"),
+  ]);
+
+  const cfg = feedData.source_config || {};
+  const selectedPeople = new Set((cfg.person_ids || []).map((n) => Number(n)));
+  const items = feedData.items || [];
+  const exclusions = feedData.exclusions || [];
+  const manualPanels = allPanels.filter((p) => p.status === "active" && p.source_type === "manual");
+
+  container.innerHTML = `
+    <div class="stack">
+      ${
+        !synoStatus.connected
+          ? `
+        <div class="alert-warn row-between">
+          <div class="small">
+            ${
+              synoStatus.status === "expired"
+                ? `<strong>Synology session expired.</strong> This frame continues shuffling the ${items.length} cached photos below. Sign in again in Settings to sync new photos.`
+                : `<strong>Synology Photos is not connected yet.</strong> Connect your local NAS in Settings to pick family members and sync Shared Space photos.`
+            }
+          </div>
+          <a href="#settings" class="btn btn-sm btn-primary">Open Settings →</a>
+        </div>`
+          : ""
+      }
+
+      <form id="syno-feed-config-form" class="card stack">
+        <div class="row-between">
+          <div>
+            <h3 style="margin:0;">Family People Selection (Shared Space)</h3>
+            <p class="small muted" style="margin:0.2rem 0 0;">Daily sync runs at <strong>${esc(synoStatus.sync_time || "03:00")}</strong>; frames shuffle across the latest synced photos.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="btn-refresh-people" ${synoStatus.connected ? "" : "disabled"}>↻ Refresh People</button>
+            <button type="button" class="btn btn-sm" id="btn-sync-panel-now" ${synoStatus.connected ? "" : "disabled"}>Sync Now</button>
+          </div>
+        </div>
+
+        ${
+          people.length === 0
+            ? `<p class="muted small" style="margin:0;">No recognized people cached yet. Connect Synology Photos in Settings and click <strong>Refresh People</strong>.</p>`
+            : `
+          <div class="person-chip-grid" id="people-chips">
+            ${people
+              .map((person) => {
+                const pid = Number(person.person_id);
+                const isSel = selectedPeople.has(pid);
+                const initial = (person.name || "?").trim().charAt(0).toUpperCase();
+                return `
+                <button type="button" class="person-chip ${isSel ? "selected" : ""}" data-person-id="${pid}">
+                  <span class="person-avatar">
+                    ${
+                      synoStatus.connected
+                        ? `<img src="/api/synology/person-thumb/${pid}" alt="" onerror="this.remove()" />`
+                        : ""
+                    }
+                    <span>${esc(initial)}</span>
+                  </span>
+                  <span>${esc(person.name)}</span>
+                  <span class="small muted">(${person.item_count})</span>
+                </button>
+              `;
+              })
+              .join("")}
+          </div>`
+        }
+
+        <div class="form-grid">
+          <label class="field">
+            <span>People Match Rule</span>
+            <select name="match_mode">
+              <option value="or" ${cfg.match_mode !== "and" ? "selected" : ""}>Any selected person (OR)</option>
+              <option value="and" ${cfg.match_mode === "and" ? "selected" : ""}>All selected together (AND)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Latest N Photos to Keep</span>
+            <input type="number" name="max_items" value="${cfg.max_items ?? 30}" min="1" max="200" required />
+          </label>
+          <label class="field">
+            <span>Orientation Filter</span>
+            <select name="orientation_filter">
+              <option value="both" ${cfg.orientation_filter === "both" ? "selected" : ""}>Both Landscape &amp; Portrait</option>
+              <option value="landscape" ${cfg.orientation_filter === "landscape" ? "selected" : ""}>Landscape Photos Only</option>
+              <option value="portrait" ${cfg.orientation_filter === "portrait" ? "selected" : ""}>Portrait Photos Only</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Burst Duplicate Filter</span>
+            <select name="burst_dedup_seconds">
+              <option value="0" ${(cfg.burst_dedup_seconds ?? 120) === 0 ? "selected" : ""}>Off (Keep All Shots)</option>
+              <option value="60" ${(cfg.burst_dedup_seconds ?? 120) === 60 ? "selected" : ""}>1 min window</option>
+              <option value="120" ${(cfg.burst_dedup_seconds ?? 120) === 120 ? "selected" : ""}>2 min (Recommended)</option>
+              <option value="300" ${(cfg.burst_dedup_seconds ?? 120) === 300 ? "selected" : ""}>5 min window</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row-between">
+          <label class="checkbox-row small">
+            <input type="checkbox" name="face_safe_framing" ${cfg.face_safe_framing !== false ? "checked" : ""} />
+            <span><strong>Face-safe full-FOV framing</strong> (no zoom-in; slides crop to keep faces uncut &amp; auto-letterboxes if needed)</span>
+          </label>
+          <button type="submit" class="btn btn-primary" id="btn-save-syno-cfg">Save &amp; Sync Feed</button>
+        </div>
+      </form>
+
+      <div class="stack">
+        <div class="row-between">
+          <h3 style="margin:0;">Synced Family Feed (${items.length} cached)</h3>
+          <span class="small muted">Exact 7-color E-Ink framing preview as sent to this frame</span>
+        </div>
+
+        ${
+          items.length === 0
+            ? `<div class="card muted" style="text-align:center; padding:2rem;">No synced photos yet. Select one or more family members above and click <strong>Save &amp; Sync Feed</strong>.</div>`
+            : `
+          <div class="grid-photos">
+            ${items
+              .map(
+                (it) => `
+              <article class="card photo-card">
+                <div class="photo-thumb-wrap" style="cursor:default;">
+                  <img src="${synologyPreviewUrl(panel.id, it.item_id)}" alt="${esc(it.filename)}" loading="lazy" />
+                </div>
+                <div class="photo-title" title="${esc(it.filename)}">${esc(it.filename)}</div>
+                <div class="row" style="gap:0.3rem;">
+                  ${it.taken_at ? `<span class="small muted">${esc(formatUnixDate(it.taken_at))}</span>` : ""}
+                  <span class="pill ${it.framing_mode === "letterbox" ? "pill-warn" : "pill-muted"}">
+                    ${it.framing_mode === "letterbox" ? "Auto-Letterbox" : "Face-Safe Crop"}
+                  </span>
+                  ${it.in_library ? `<span class="pill pill-success">In Library</span>` : ""}
+                </div>
+                <div class="row-between" style="margin-top:auto;">
+                  <button type="button" class="btn btn-sm btn-primary" data-import-syno="${it.item_id}" data-import-name="${esc(it.filename)}">
+                    ${it.in_library ? "Add to Panels…" : "Save to Library"}
+                  </button>
+                  <button type="button" class="btn btn-danger btn-sm" data-hide-syno="${it.item_id}">Hide</button>
+                </div>
+              </article>
+            `
+              )
+              .join("")}
+          </div>`
+        }
+
+        ${
+          exclusions.length
+            ? `
+          <details class="card">
+            <summary style="cursor:pointer; font-weight:600;">Hidden Photos for This Panel (${exclusions.length})</summary>
+            <div class="stack" style="margin-top:0.75rem; gap:0.45rem;">
+              ${exclusions
+                .map(
+                  (ex) => `
+                <div class="row-between small">
+                  <span>${esc(ex.filename || `Item #${ex.item_id}`)} <span class="muted">· hidden ${esc(formatRelative(ex.excluded_at))}</span></span>
+                  <button type="button" class="btn btn-sm" data-restore-syno="${ex.item_id}">Restore</button>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </details>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+
+  // Toggle person chips
+  container.querySelectorAll("[data-person-id]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const pid = Number(chip.dataset.personId);
+      if (selectedPeople.has(pid)) {
+        selectedPeople.delete(pid);
+        chip.classList.remove("selected");
+      } else {
+        selectedPeople.add(pid);
+        chip.classList.add("selected");
+      }
+    });
+  });
+
+  // Refresh people list from NAS
+  container.querySelector("#btn-refresh-people")?.addEventListener("click", async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      const refreshed = await api("/api/synology/people?refresh=true");
+      toast(`Loaded ${refreshed.length} people from Synology Shared Space`, "success");
+      reload();
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+    }
+  });
+
+  // Sync now button
+  container.querySelector("#btn-sync-panel-now")?.addEventListener("click", async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "Syncing…";
+    try {
+      const res = await api(`/api/panels/${encodeURIComponent(panel.id)}/synology/sync`, { method: "POST" });
+      toast(`Synced ${res.synced} photos (skipped ${res.skipped_burst} bursts, ${res.skipped_raw} RAW)`, "success");
+      reload();
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "Sync Now";
+    }
+  });
+
+  // Save config & sync
+  container.querySelector("#syno-feed-config-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = container.querySelector("#btn-save-syno-cfg");
+    btn.disabled = true;
+    const fd = new FormData(e.target);
+    const source_config = {
+      person_ids: Array.from(selectedPeople),
+      match_mode: String(fd.get("match_mode") || "or"),
+      max_items: Number(fd.get("max_items") || 30),
+      orientation_filter: String(fd.get("orientation_filter") || "both"),
+      burst_dedup_seconds: Number(fd.get("burst_dedup_seconds") || 0),
+      face_safe_framing: fd.get("face_safe_framing") === "on",
+    };
+    try {
+      await api(`/api/panels/${encodeURIComponent(panel.id)}`, {
+        method: "PATCH",
+        body: { source_config },
+      });
+      if (synoStatus.connected && source_config.person_ids.length > 0) {
+        btn.textContent = "Syncing…";
+        const res = await api(`/api/panels/${encodeURIComponent(panel.id)}/synology/sync`, { method: "POST" });
+        toast(`Saved & synced ${res.synced} family photo(s)`, "success");
+      } else {
+        toast("Feed configuration saved", "success");
+      }
+      reload();
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "Save & Sync Feed";
+    }
+  });
+
+  // Hide photo from this frame
+  container.querySelectorAll("[data-hide-syno]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api(
+          `/api/panels/${encodeURIComponent(panel.id)}/synology/items/${encodeURIComponent(btn.dataset.hideSyno)}/exclude`,
+          { method: "POST" }
+        );
+        toast("Photo hidden from this panel (Synology Photos unchanged)");
+        reload();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  });
+
+  // Restore hidden photo
+  container.querySelectorAll("[data-restore-syno]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api(
+          `/api/panels/${encodeURIComponent(panel.id)}/synology/exclusions/${encodeURIComponent(btn.dataset.restoreSyno)}`,
+          { method: "DELETE" }
+        );
+        toast("Photo restored — click Sync Now to re-include if in latest N", "success");
+        reload();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  });
+
+  // Save to Library modal
+  container.querySelectorAll("[data-import-syno]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openSynologyImportModal(Number(btn.dataset.importSyno), btn.dataset.importName || "", manualPanels, reload);
+    });
+  });
+}
+
+function openSynologyImportModal(itemId, filename, manualPanels, onDone) {
+  const { modal, close } = openModal(`
+    <div class="modal-header">
+      <h2>Save to Photo Library</h2>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-modal>✕</button>
+    </div>
+    <form id="syno-import-form" class="stack">
+      <p class="small muted" style="margin:0;">
+        Copy <strong>${esc(filename)}</strong> into your permanent Photo Library so you can edit its crop or add it to static frames' queues.
+      </p>
+      ${
+        manualPanels.length
+          ? `
+        <div class="stack" style="gap:0.45rem;">
+          <strong class="small">Also add to manual panel queues (optional):</strong>
+          ${manualPanels
+            .map(
+              (p) => `
+            <label class="checkbox-row small">
+              <input type="checkbox" name="panel_id" value="${esc(p.id)}" />
+              <span>${esc(p.display_name)} <span class="mono muted">(${esc(p.name)})</span></span>
+            </label>
+          `
+            )
+            .join("")}
+        </div>`
+          : `<p class="small muted" style="margin:0;">Will be saved to your Photo Library.</p>`
+      }
+      <div class="row-between">
+        <button type="button" class="btn" data-close-modal>Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-confirm-import">Save to Library</button>
+      </div>
+    </form>
+  `);
+
+  modal.querySelector("#syno-import-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = modal.querySelector("#btn-confirm-import");
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    const panelIds = Array.from(modal.querySelectorAll('input[name="panel_id"]:checked')).map((el) => el.value);
+    try {
+      const res = await api(`/api/synology/items/${encodeURIComponent(itemId)}/import`, {
+        method: "POST",
+        body: { panel_ids: panelIds },
+      });
+      toast(
+        res.created ? "Saved to Photo Library!" : "Already in Photo Library — updated panel queues",
+        "success"
+      );
+      close();
+      onDone();
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "Save to Library";
+    }
+  });
+}
+
+// ── Manual Queue Body ────────────────────────────────────────────────────────
+
+function renderManualQueueBody(container, panel, reload) {
   const pinnedPhoto = panel.queue.find((p) => p.id === panel.pinned_photo_id);
   const nextPhoto = panel.queue.find((p) => p.id === panel.next_photo_id);
   const portraitMode = panel.orientation === 90 || panel.orientation === 270;
@@ -306,128 +730,86 @@ function renderPanelQueueTab(container, panel, reload) {
   container.innerHTML = `
     <div class="stack">
       <div class="card row-between">
-        <div>
-          <strong>Queue Source</strong>
-          <div class="small muted">Choose between this panel's manual photo queue or a separate Synology Photos family feed.</div>
+        <div class="row">
+          <label class="row small">
+            <strong class="muted">Playback:</strong>
+            <select id="playback-mode-select" style="padding:0.35rem 0.6rem; border-radius:6px; border:1px solid var(--border); background:var(--bg);">
+              <option value="in_order" ${panel.playback_mode === "in_order" ? "selected" : ""}>In Order</option>
+              <option value="shuffle" ${panel.playback_mode === "shuffle" ? "selected" : ""}>Shuffle (No Repeats)</option>
+              <option value="newest_first" ${panel.playback_mode === "newest_first" ? "selected" : ""}>Newest First</option>
+            </select>
+          </label>
         </div>
         <div class="row">
-          <button type="button" class="btn btn-sm ${isManual ? "btn-primary" : ""}" id="src-manual">Manual Queue</button>
-          <button type="button" class="btn btn-sm ${!isManual ? "btn-primary" : ""}" id="src-synology">Synology People Feed (Phase 2)</button>
+          <label class="btn btn-sm">
+            ↑ Upload to This Panel
+            <input type="file" id="quick-panel-upload" accept="image/*,.heic,.heif" multiple class="hidden" />
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-pick-library">+ Add from Library</button>
         </div>
       </div>
 
       ${
-        !isManual
+        panel.pinned_photo_id || panel.next_photo_id
           ? `
-        <div class="card">
-          <h3 style="margin-top:0;">Synology Photos — Family / People Feed (Phase 2)</h3>
-          <p class="muted">
-            This panel is set to use a separate Synology Photos People feed (latest photos of selected family members via DSM <span class="mono">/webapi/entry.cgi</span>).
-            Phase 2 will add NAS sign-in and person selection right here without changing your firmware or manual queues.
-          </p>
-          <button type="button" class="btn btn-primary" id="switch-back-manual">Switch Back to Manual Queue</button>
+        <div class="card row-between" style="border-color:var(--accent); background:var(--accent-soft);">
+          <div class="small">
+            ${panel.pinned_photo_id ? `<div><strong>Pinned:</strong> ${esc(pinnedPhoto?.title || panel.pinned_photo_id)} (panel will keep showing this photo)</div>` : ""}
+            ${panel.next_photo_id ? `<div><strong>Queued Next:</strong> ${esc(nextPhoto?.title || panel.next_photo_id)} (plays once on next wake-up)</div>` : ""}
+          </div>
+          <div class="row">
+            ${panel.pinned_photo_id ? `<button type="button" class="btn btn-sm" id="btn-clear-pin">Unpin</button>` : ""}
+            ${panel.next_photo_id ? `<button type="button" class="btn btn-sm" id="btn-clear-next">Clear Next</button>` : ""}
+          </div>
+        </div>`
+          : ""
+      }
+
+      ${
+        panel.queue.length === 0
+          ? `
+        <div class="card" style="text-align:center; padding:2rem;">
+          <p class="muted" style="margin-top:0;">This panel's queue is empty. Upload photos or pick from your library.</p>
+          <button type="button" class="btn btn-primary" id="btn-pick-library-empty">+ Add Photos</button>
         </div>`
           : `
-        <div class="card row-between">
-          <div class="row">
-            <label class="row small">
-              <strong class="muted">Playback:</strong>
-              <select id="playback-mode-select" style="padding:0.35rem 0.6rem; border-radius:6px; border:1px solid var(--border); background:var(--bg);">
-                <option value="in_order" ${panel.playback_mode === "in_order" ? "selected" : ""}>In Order</option>
-                <option value="shuffle" ${panel.playback_mode === "shuffle" ? "selected" : ""}>Shuffle (No Repeats)</option>
-                <option value="newest_first" ${panel.playback_mode === "newest_first" ? "selected" : ""}>Newest First</option>
-              </select>
-            </label>
-          </div>
-          <div class="row">
-            <label class="btn btn-sm">
-              ↑ Upload to This Panel
-              <input type="file" id="quick-panel-upload" accept="image/*,.heic,.heif" multiple class="hidden" />
-            </label>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-pick-library">+ Add from Library</button>
-          </div>
-        </div>
-
-        ${
-          panel.pinned_photo_id || panel.next_photo_id
-            ? `
-          <div class="card row-between" style="border-color:var(--accent); background:var(--accent-soft);">
-            <div class="small">
-              ${panel.pinned_photo_id ? `<div><strong>Pinned:</strong> ${esc(pinnedPhoto?.title || panel.pinned_photo_id)} (panel will keep showing this photo)</div>` : ""}
-              ${panel.next_photo_id ? `<div><strong>Queued Next:</strong> ${esc(nextPhoto?.title || panel.next_photo_id)} (plays once on next wake-up)</div>` : ""}
-            </div>
-            <div class="row">
-              ${panel.pinned_photo_id ? `<button type="button" class="btn btn-sm" id="btn-clear-pin">Unpin</button>` : ""}
-              ${panel.next_photo_id ? `<button type="button" class="btn btn-sm" id="btn-clear-next">Clear Next</button>` : ""}
-            </div>
-          </div>`
-            : ""
-        }
-
-        ${
-          panel.queue.length === 0
-            ? `
-          <div class="card" style="text-align:center; padding:2rem;">
-            <p class="muted" style="margin-top:0;">This panel's queue is empty. Upload photos or pick from your library.</p>
-            <button type="button" class="btn btn-primary" id="btn-pick-library-empty">+ Add Photos</button>
-          </div>`
-            : `
-          <div class="small muted">Drag rows (or use ↑ / ↓) to reorder the queue.</div>
-          <div class="queue-list" id="queue-list">
-            ${panel.queue
-              .map((photo, idx) => {
-                const isCurrent = panel.current_photo_id === photo.id;
-                const isPinned = panel.pinned_photo_id === photo.id;
-                const isNext = panel.next_photo_id === photo.id;
-                return `
-                <div class="queue-item" draggable="true" data-photo-id="${esc(photo.id)}" data-index="${idx}">
-                  <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
-                  <img class="queue-thumb" src="${previewUrl(photo.id, panel)}" alt="${esc(photo.title)}" loading="lazy" />
-                  <div class="queue-info">
-                    <div class="queue-title">${esc(photo.title)}</div>
-                    <div class="row" style="margin-top:0.2rem; gap:0.3rem;">
-                      <span class="small muted">#${idx + 1}</span>
-                      ${isCurrent ? `<span class="pill pill-success">On Display</span>` : ""}
-                      ${isPinned ? `<span class="pill pill-accent">Pinned</span>` : ""}
-                      ${isNext ? `<span class="pill pill-warn">Up Next</span>` : ""}
-                    </div>
-                  </div>
-                  <div class="queue-actions">
-                    <button type="button" class="btn btn-sm" data-move-up="${idx}" ${idx === 0 ? "disabled" : ""} title="Move up">↑</button>
-                    <button type="button" class="btn btn-sm" data-move-down="${idx}" ${idx === panel.queue.length - 1 ? "disabled" : ""} title="Move down">↓</button>
-                    <button type="button" class="btn btn-sm" data-show-next="${esc(photo.id)}">Show Next</button>
-                    <button type="button" class="btn btn-sm ${isPinned ? "btn-primary" : ""}" data-toggle-pin="${esc(photo.id)}">${isPinned ? "Unpin" : "Pin"}</button>
-                    <button type="button" class="btn btn-sm" data-crop-photo="${esc(photo.id)}">Crop</button>
-                    <button type="button" class="btn btn-danger btn-sm" data-remove-photo="${esc(photo.id)}">Remove</button>
+        <div class="small muted">Drag rows (or use ↑ / ↓) to reorder the queue.</div>
+        <div class="queue-list" id="queue-list">
+          ${panel.queue
+            .map((photo, idx) => {
+              const isCurrent = panel.current_photo_id === photo.id;
+              const isPinned = panel.pinned_photo_id === photo.id;
+              const isNext = panel.next_photo_id === photo.id;
+              return `
+              <div class="queue-item" draggable="true" data-photo-id="${esc(photo.id)}" data-index="${idx}">
+                <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
+                <img class="queue-thumb" src="${previewUrl(photo.id, panel)}" alt="${esc(photo.title)}" loading="lazy" />
+                <div class="queue-info">
+                  <div class="queue-title">${esc(photo.title)}</div>
+                  <div class="row" style="margin-top:0.2rem; gap:0.3rem;">
+                    <span class="small muted">#${idx + 1}</span>
+                    ${isCurrent ? `<span class="pill pill-success">On Display</span>` : ""}
+                    ${isPinned ? `<span class="pill pill-accent">Pinned</span>` : ""}
+                    ${isNext ? `<span class="pill pill-warn">Up Next</span>` : ""}
                   </div>
                 </div>
-              `;
-              })
-              .join("")}
-          </div>`
-        }
-      `
+                <div class="queue-actions">
+                  <button type="button" class="btn btn-sm" data-move-up="${idx}" ${idx === 0 ? "disabled" : ""} title="Move up">↑</button>
+                  <button type="button" class="btn btn-sm" data-move-down="${idx}" ${idx === panel.queue.length - 1 ? "disabled" : ""} title="Move down">↓</button>
+                  <button type="button" class="btn btn-sm" data-show-next="${esc(photo.id)}">Show Next</button>
+                  <button type="button" class="btn btn-sm ${isPinned ? "btn-primary" : ""}" data-toggle-pin="${esc(photo.id)}">${isPinned ? "Unpin" : "Pin"}</button>
+                  <button type="button" class="btn btn-sm" data-crop-photo="${esc(photo.id)}">Crop</button>
+                  <button type="button" class="btn btn-danger btn-sm" data-remove-photo="${esc(photo.id)}">Remove</button>
+                </div>
+              </div>
+            `;
+            })
+            .join("")}
+        </div>`
       }
     </div>
   `;
 
-  // Source toggles
-  container.querySelector("#src-manual")?.addEventListener("click", async () => {
-    await api(`/api/panels/${encodeURIComponent(panel.id)}`, { method: "PATCH", body: { source_type: "manual" } });
-    reload();
-  });
-  container.querySelector("#switch-back-manual")?.addEventListener("click", async () => {
-    await api(`/api/panels/${encodeURIComponent(panel.id)}`, { method: "PATCH", body: { source_type: "manual" } });
-    reload();
-  });
-  container.querySelector("#src-synology")?.addEventListener("click", async () => {
-    await api(`/api/panels/${encodeURIComponent(panel.id)}`, { method: "PATCH", body: { source_type: "synology_people" } });
-    reload();
-  });
-
-  if (!isManual) return;
-
-  // Playback mode
   container.querySelector("#playback-mode-select")?.addEventListener("change", async (e) => {
     try {
       await api(`/api/panels/${encodeURIComponent(panel.id)}`, {
@@ -441,7 +823,6 @@ function renderPanelQueueTab(container, panel, reload) {
     }
   });
 
-  // Clear pin / next
   container.querySelector("#btn-clear-pin")?.addEventListener("click", async () => {
     await api(`/api/panels/${encodeURIComponent(panel.id)}`, { method: "PATCH", body: { clear_pin: true } });
     reload();
@@ -451,7 +832,6 @@ function renderPanelQueueTab(container, panel, reload) {
     reload();
   });
 
-  // Quick upload straight to panel
   container.querySelector("#quick-panel-upload")?.addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -468,12 +848,10 @@ function renderPanelQueueTab(container, panel, reload) {
     }
   });
 
-  // Pick from library
   const openPicker = () => openLibraryPickerModal(panel, reload);
   container.querySelector("#btn-pick-library")?.addEventListener("click", openPicker);
   container.querySelector("#btn-pick-library-empty")?.addEventListener("click", openPicker);
 
-  // Per-item actions
   container.querySelectorAll("[data-show-next]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/api/panels/${encodeURIComponent(panel.id)}`, {
@@ -514,7 +892,6 @@ function renderPanelQueueTab(container, panel, reload) {
     });
   });
 
-  // Reorder helper
   const saveOrder = async (ids) => {
     await api(`/api/panels/${encodeURIComponent(panel.id)}/queue/order`, {
       method: "PUT",
@@ -543,7 +920,6 @@ function renderPanelQueueTab(container, panel, reload) {
     });
   });
 
-  // Drag-and-drop reorder
   const listEl = container.querySelector("#queue-list");
   if (listEl) {
     let draggedId = null;

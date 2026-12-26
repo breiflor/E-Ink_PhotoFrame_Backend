@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS panels (
     pinned_photo_id TEXT REFERENCES photos(id) ON DELETE SET NULL,
     next_photo_id TEXT REFERENCES photos(id) ON DELETE SET NULL,
     current_photo_id TEXT REFERENCES photos(id) ON DELETE SET NULL,
+    current_synology_item_id INTEGER,
     current_image_name TEXT,
     last_seen_at TEXT,
     last_transfer_at TEXT,
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS transfer_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     panel_id TEXT NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
     photo_id TEXT REFERENCES photos(id) ON DELETE SET NULL,
+    synology_item_id INTEGER,
     image_name TEXT NOT NULL,
     started_at TEXT NOT NULL,
     completed_at TEXT,
@@ -87,6 +89,42 @@ CREATE TABLE IF NOT EXISTS transfer_logs (
 
 CREATE INDEX IF NOT EXISTS idx_transfer_logs_panel_time
     ON transfer_logs(panel_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS synology_people_cache (
+    person_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    item_count INTEGER NOT NULL DEFAULT 0,
+    cover_unit_id INTEGER NOT NULL DEFAULT 0,
+    cover_cache_key TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS synology_feed_items (
+    panel_id TEXT NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL,
+    filename TEXT NOT NULL,
+    taken_at INTEGER NOT NULL DEFAULT 0,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    exif_orientation INTEGER NOT NULL DEFAULT 1,
+    thumb_unit_id INTEGER NOT NULL DEFAULT 0,
+    thumb_cache_key TEXT NOT NULL DEFAULT '',
+    faces_json TEXT NOT NULL DEFAULT '[]',
+    cached_path TEXT,
+    synced_at TEXT NOT NULL,
+    PRIMARY KEY (panel_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_synology_feed_panel_taken
+    ON synology_feed_items(panel_id, taken_at DESC, item_id DESC);
+
+CREATE TABLE IF NOT EXISTS synology_exclusions (
+    panel_id TEXT NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL,
+    filename TEXT NOT NULL DEFAULT '',
+    excluded_at TEXT NOT NULL,
+    PRIMARY KEY (panel_id, item_id)
+);
 
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
@@ -147,6 +185,7 @@ def _row_to_panel(row: sqlite3.Row) -> dict[str, Any]:
         "pinned_photo_id": row["pinned_photo_id"],
         "next_photo_id": row["next_photo_id"],
         "current_photo_id": row["current_photo_id"],
+        "current_synology_item_id": row["current_synology_item_id"],
         "current_image_name": row["current_image_name"],
         "last_seen_at": row["last_seen_at"],
         "last_transfer_at": row["last_transfer_at"],
@@ -191,6 +230,13 @@ class Database:
     def _init_db(self) -> None:
         with self._tx() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Safe additive migration for existing v1 databases
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(transfer_logs)").fetchall()}
+            if "synology_item_id" not in cols:
+                conn.execute("ALTER TABLE transfer_logs ADD COLUMN synology_item_id INTEGER")
+            panel_cols = {r["name"] for r in conn.execute("PRAGMA table_info(panels)").fetchall()}
+            if "current_synology_item_id" not in panel_cols:
+                conn.execute("ALTER TABLE panels ADD COLUMN current_synology_item_id INTEGER")
             # Seed default settings if absent
             conn.execute(
                 "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
@@ -199,6 +245,10 @@ class Database:
             conn.execute(
                 "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
                 ("timezone", json.dumps(self.default_timezone)),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
+                ("synology_sync_time", json.dumps("03:00")),
             )
 
     # ── Settings ─────────────────────────────────────────────────────────────
@@ -313,6 +363,22 @@ class Database:
             photo["panel_ids"] = [m["panel_id"] for m in memberships]
             return photo
 
+    def find_photo_by_external_id(self, source: str, external_id: str) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM photos WHERE source = ? AND external_id = ?",
+                (source, external_id),
+            ).fetchone()
+            if row is None:
+                return None
+            photo = _row_to_photo(row)
+            memberships = conn.execute(
+                "SELECT panel_id FROM panel_queue_items WHERE photo_id = ?",
+                (photo["id"],),
+            ).fetchall()
+            photo["panel_ids"] = [m["panel_id"] for m in memberships]
+            return photo
+
     def update_photo(
         self,
         photo_id: str,
@@ -409,6 +475,18 @@ class Database:
             (panel["id"],),
         ).fetchone()
         panel["queue_count"] = int(cnt["c"]) if cnt else 0
+        syno_cnt = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM synology_feed_items f
+            WHERE f.panel_id = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM synology_exclusions e
+                WHERE e.panel_id = f.panel_id AND e.item_id = f.item_id
+              )
+            """,
+            (panel["id"],),
+        ).fetchone()
+        panel["synology_feed_count"] = int(syno_cnt["c"]) if syno_cnt else 0
         return panel
 
     def list_panels(self) -> list[dict[str, Any]]:
@@ -453,6 +531,7 @@ class Database:
             "pinned_photo_id",
             "next_photo_id",
             "current_photo_id",
+            "current_synology_item_id",
             "current_image_name",
             "last_seen_at",
             "last_transfer_at",
@@ -595,15 +674,16 @@ class Database:
         photo_id: str | None,
         image_name: str,
         status: str = "in_progress",
+        synology_item_id: int | None = None,
     ) -> int:
         now = utc_now_iso()
         with self._tx() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO transfer_logs (panel_id, photo_id, image_name, started_at, status)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO transfer_logs (panel_id, photo_id, synology_item_id, image_name, started_at, status)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (panel_id, photo_id, image_name, now, status),
+                (panel_id, photo_id, synology_item_id, image_name, now, status),
             )
             return int(cur.lastrowid)
 
@@ -651,6 +731,185 @@ class Database:
                 (panel_id, limit),
             ).fetchall()
             return [r["photo_id"] for r in rows]
+
+    def get_recent_delivered_synology_item_ids(self, panel_id: str, limit: int = 100) -> list[int]:
+        with self._tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT synology_item_id FROM transfer_logs
+                WHERE panel_id = ? AND status = 'ok' AND synology_item_id IS NOT NULL
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (panel_id, limit),
+            ).fetchall()
+            return [int(r["synology_item_id"]) for r in rows]
+
+    # ── Synology People, Feeds & Exclusions ──────────────────────────────────
+
+    def replace_synology_people(self, people: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        now = utc_now_iso()
+        with self._tx() as conn:
+            conn.execute("DELETE FROM synology_people_cache")
+            for p in people:
+                conn.execute(
+                    """
+                    INSERT INTO synology_people_cache (
+                        person_id, name, item_count, cover_unit_id, cover_cache_key, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(p["person_id"]),
+                        str(p["name"]),
+                        int(p.get("item_count") or 0),
+                        int(p.get("cover_unit_id") or p["person_id"]),
+                        str(p.get("cover_cache_key") or ""),
+                        now,
+                    ),
+                )
+        return self.list_synology_people()
+
+    def list_synology_people(self) -> list[dict[str, Any]]:
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT * FROM synology_people_cache ORDER BY item_count DESC, name ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_synology_person(self, person_id: int) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM synology_people_cache WHERE person_id = ?",
+                (int(person_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    @staticmethod
+    def _row_to_synology_item(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "panel_id": row["panel_id"],
+            "item_id": int(row["item_id"]),
+            "filename": row["filename"],
+            "taken_at": int(row["taken_at"]),
+            "width": int(row["width"]),
+            "height": int(row["height"]),
+            "exif_orientation": int(row["exif_orientation"]),
+            "thumb_unit_id": int(row["thumb_unit_id"]),
+            "thumb_cache_key": row["thumb_cache_key"],
+            "faces": _parse_json(row["faces_json"], []),
+            "cached_path": row["cached_path"],
+            "synced_at": row["synced_at"],
+        }
+
+    def replace_panel_synology_items(self, panel_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        now = utc_now_iso()
+        with self._tx() as conn:
+            conn.execute("DELETE FROM synology_feed_items WHERE panel_id = ?", (panel_id,))
+            for it in items:
+                conn.execute(
+                    """
+                    INSERT INTO synology_feed_items (
+                        panel_id, item_id, filename, taken_at, width, height,
+                        exif_orientation, thumb_unit_id, thumb_cache_key,
+                        faces_json, cached_path, synced_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        panel_id,
+                        int(it["item_id"]),
+                        str(it["filename"]),
+                        int(it.get("taken_at") or 0),
+                        int(it.get("width") or 0),
+                        int(it.get("height") or 0),
+                        int(it.get("exif_orientation") or 1),
+                        int(it.get("thumb_unit_id") or it["item_id"]),
+                        str(it.get("thumb_cache_key") or ""),
+                        json.dumps(it.get("faces") or []),
+                        it.get("cached_path"),
+                        it.get("synced_at") or now,
+                    ),
+                )
+        return self.get_panel_synology_items(panel_id)
+
+    def get_panel_synology_items(self, panel_id: str, include_excluded: bool = False) -> list[dict[str, Any]]:
+        with self._tx() as conn:
+            if include_excluded:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM synology_feed_items
+                    WHERE panel_id = ?
+                    ORDER BY taken_at DESC, item_id DESC
+                    """,
+                    (panel_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT f.* FROM synology_feed_items f
+                    WHERE f.panel_id = ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM synology_exclusions e
+                        WHERE e.panel_id = f.panel_id AND e.item_id = f.item_id
+                      )
+                    ORDER BY f.taken_at DESC, f.item_id DESC
+                    """,
+                    (panel_id,),
+                ).fetchall()
+            return [self._row_to_synology_item(r) for r in rows]
+
+    def get_panel_synology_item(self, panel_id: str, item_id: int) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM synology_feed_items WHERE panel_id = ? AND item_id = ?",
+                (panel_id, int(item_id)),
+            ).fetchone()
+            return self._row_to_synology_item(row) if row else None
+
+    def find_synology_item_any_panel(self, item_id: int) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM synology_feed_items WHERE item_id = ? LIMIT 1",
+                (int(item_id),),
+            ).fetchone()
+            return self._row_to_synology_item(row) if row else None
+
+    def get_all_referenced_synology_cache_paths(self) -> set[str]:
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT cached_path FROM synology_feed_items WHERE cached_path IS NOT NULL"
+            ).fetchall()
+            return {str(r["cached_path"]) for r in rows}
+
+    def exclude_synology_item(self, panel_id: str, item_id: int, filename: str = "") -> None:
+        now = utc_now_iso()
+        with self._tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO synology_exclusions (panel_id, item_id, filename, excluded_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(panel_id, item_id) DO UPDATE SET filename = excluded.filename
+                """,
+                (panel_id, int(item_id), filename, now),
+            )
+
+    def unexclude_synology_item(self, panel_id: str, item_id: int) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "DELETE FROM synology_exclusions WHERE panel_id = ? AND item_id = ?",
+                (panel_id, int(item_id)),
+            )
+
+    def list_synology_exclusions(self, panel_id: str) -> list[dict[str, Any]]:
+        with self._tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM synology_exclusions
+                WHERE panel_id = ?
+                ORDER BY excluded_at DESC
+                """,
+                (panel_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # ── Legacy Import ────────────────────────────────────────────────────────
 

@@ -12,7 +12,12 @@ Self-hosted FastAPI + SQLite backend, Web UI, and MQTT image server for 7-color 
   - **Auto-discovery** of newly powered-on MQTT panels (surfaced as *Pending* in the dashboard) plus manual panel creation and live transfer logs.
   - Optional single-password Web UI authentication via `ADMIN_PASSWORD`.
 - **Fast C-speed image pipeline:** Powered by Pillow + `pillow-heif` + vectorized NumPy nibble packing using the hardware-calibrated 7-color ACeP palette.
-- **Phase 2 ready:** Clean `PhotoSource` abstraction for adding a dedicated **Synology Photos People Feed** queue mode per panel.
+- **Synology Photos Family Feeds (Shared Space):**
+  - Connect directly to your local NAS DSM URL (`SYNO.FotoTeam.*`, session-token-only `0600` storage with 2FA/OTP support and optional LAN TLS mismatch toggle).
+  - Select recognized family members (`Any (OR)` / `All (AND)`), orientation filter, and burst duplicate filtering.
+  - Daily automatic sync + eager thumbnail caching keeps panels shuffling even if the DSM session expires.
+  - **Face-safe full-FOV framing:** never zooms into faces; slides the maximum crop window with headroom and auto-letterboxes individual photos when faces span wider/taller than the frame.
+  - Local **Hide/Exclude** per panel and one-click **Save to Library** to promote favorite Synology shots to your static frames' queues.
 
 ## Quick Start (Docker Compose on Synology NAS)
 

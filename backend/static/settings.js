@@ -1,6 +1,6 @@
-// Global settings: timezone, calibrated 7-color E-Ink palette, MQTT status, Phase 2 Synology preview.
+// Global settings: timezone, calibrated 7-color E-Ink palette, MQTT status, and Synology Photos connection.
 
-import { api, esc, toast } from "./api.js";
+import { api, esc, formatRelative, formatTime, toast } from "./api.js";
 
 const COLOR_ORDER = ["black", "white", "green", "blue", "red", "yellow", "orange"];
 const COMMON_TIMEZONES = [
@@ -38,16 +38,97 @@ export async function renderSettingsView(root) {
   root.innerHTML = `<div class="muted">Loading settings…</div>`;
   const data = await api("/api/settings");
   const mqtt = data.mqtt || {};
+  const syno = data.synology || {};
+  const synoConnected = Boolean(syno.connected);
+  const synoExpired = syno.status === "expired";
 
   root.innerHTML = `
     <div class="page-header">
       <div>
         <h1>Settings</h1>
-        <p class="muted small" style="margin:0.2rem 0 0;">Global schedule timezone, calibrated 7-color ACeP palette, and broker diagnostics.</p>
+        <p class="muted small" style="margin:0.2rem 0 0;">Synology Photos connection, Quiet Hours timezone, calibrated 7-color ACeP palette, and MQTT diagnostics.</p>
       </div>
     </div>
 
     <div class="stack">
+      <div class="card stack" id="synology-settings-card">
+        <div class="row-between">
+          <div>
+            <h3 style="margin:0 0 0.25rem;">Synology Photos (Shared Space)</h3>
+            <p class="small muted" style="margin:0;">
+              Connect directly to your local NAS DSM URL to sync the latest family photos by recognized people. Only the DSM session token is stored (0600); passwords are never saved.
+            </p>
+          </div>
+          <span class="pill ${synoConnected ? "pill-success" : synoExpired ? "pill-warn" : "pill-muted"}">
+            ${synoConnected ? "Connected" : synoExpired ? "Session Expired" : "Not Connected"}
+          </span>
+        </div>
+
+        ${
+          synoExpired
+            ? `<div class="alert-warn small">
+                <strong>Your Synology DSM session expired.</strong> Panels are continuing to shuffle their locally cached family photos. Sign in below to resume daily syncs.
+              </div>`
+            : ""
+        }
+
+        ${
+          synoConnected
+            ? `
+          <div class="form-grid" style="background:var(--bg); padding:0.85rem; border-radius:8px; border:1px solid var(--border);">
+            <div><div class="small muted">NAS Address</div><div class="mono small">${esc(syno.nas_url)}</div></div>
+            <div><div class="small muted">Account / Space</div><div class="small"><strong>${esc(syno.account)}</strong> · Shared Space</div></div>
+            <div><div class="small muted">Last Sync</div><div class="small" title="${esc(formatTime(syno.last_sync_at))}">${esc(formatRelative(syno.last_sync_at))}</div></div>
+            <div><div class="small muted">TLS Verification</div><div class="small">${syno.verify_tls ? "Strict TLS" : "Ignoring LAN cert mismatch"}</div></div>
+          </div>
+          ${syno.last_sync_error ? `<div class="error-text small">${esc(syno.last_sync_error)}</div>` : ""}
+
+          <form id="syno-schedule-form" class="row-between">
+            <div class="row">
+              <label class="field">
+                <span>Daily Auto-Sync Time</span>
+                <input type="time" name="synology_sync_time" value="${esc(syno.sync_time || "03:00")}" required />
+              </label>
+              <button type="submit" class="btn btn-sm" style="margin-top:1.15rem;">Save Sync Time</button>
+            </div>
+            <div class="row" style="margin-top:1.15rem;">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-syno-sync-all">Sync All Feeds Now</button>
+              <button type="button" class="btn btn-danger btn-sm" id="btn-syno-logout">Disconnect</button>
+            </div>
+          </form>
+        `
+            : `
+          <form id="syno-login-form" class="stack">
+            <div class="form-grid">
+              <label class="field">
+                <span>Local / DSM NAS URL *</span>
+                <input type="text" name="nas_url" placeholder="http://192.168.1.10:5000" value="${esc(syno.nas_url || "")}" required />
+              </label>
+              <label class="field">
+                <span>DSM Account *</span>
+                <input type="text" name="account" placeholder="username" value="${esc(syno.account || "")}" autocomplete="username" required />
+              </label>
+              <label class="field">
+                <span>Password *</span>
+                <input type="password" name="password" autocomplete="current-password" required />
+              </label>
+              <label class="field">
+                <span>2FA One-Time Code (optional)</span>
+                <input type="text" name="otp" placeholder="6-digit OTP" inputmode="numeric" autocomplete="one-time-code" />
+              </label>
+            </div>
+            <div class="row-between">
+              <label class="checkbox-row small">
+                <input type="checkbox" name="ignore_tls" ${syno.verify_tls === false ? "checked" : ""} />
+                <span>Ignore TLS certificate / hostname mismatch (for self-signed LAN IP HTTPS)</span>
+              </label>
+              <button type="submit" class="btn btn-primary" id="btn-syno-login">Connect to Synology Photos</button>
+            </div>
+          </form>
+        `
+        }
+      </div>
+
       <div class="card">
         <div class="row-between">
           <div>
@@ -71,7 +152,7 @@ export async function renderSettingsView(root) {
       </div>
 
       <form id="tz-form" class="card stack">
-        <h3 style="margin:0;">Schedule Timezone (Quiet Hours)</h3>
+        <h3 style="margin:0;">Schedule Timezone (Quiet Hours &amp; Daily Sync)</h3>
         <div class="row">
           <label class="field" style="min-width:260px;">
             <span>IANA Timezone</span>
@@ -113,20 +194,76 @@ export async function renderSettingsView(root) {
           <button type="submit" class="btn btn-primary">Save Palette</button>
         </div>
       </form>
-
-      <div class="card">
-        <div class="row-between">
-          <div>
-            <h3 style="margin:0 0 0.25rem;">Synology Photos Integration (Phase 2)</h3>
-            <p class="small muted" style="margin:0;">
-              Planned next: sign into your Synology NAS (<span class="mono">SYNO.API.Auth</span> + <span class="mono">SYNO.Foto</span> / <span class="mono">SYNO.FotoTeam</span>) to feed the latest family photos by selected people as a dedicated queue mode per panel.
-            </p>
-          </div>
-          <span class="pill pill-accent">Planned</span>
-        </div>
-      </div>
     </div>
   `;
+
+  // Synology login handler
+  root.querySelector("#syno-login-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = root.querySelector("#btn-syno-login");
+    btn.disabled = true;
+    btn.textContent = "Connecting…";
+    const fd = new FormData(e.target);
+    try {
+      const res = await api("/api/synology/login", {
+        method: "POST",
+        body: {
+          nas_url: String(fd.get("nas_url") || "").trim(),
+          account: String(fd.get("account") || "").trim(),
+          password: String(fd.get("password") || ""),
+          otp: String(fd.get("otp") || "").trim(),
+          verify_tls: fd.get("ignore_tls") !== "on",
+        },
+      });
+      toast(`Connected to Synology Photos (${res.people_count ?? 0} people found)`, "success");
+      renderSettingsView(root);
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "Connect to Synology Photos";
+    }
+  });
+
+  // Synology daily sync time
+  root.querySelector("#syno-schedule-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/settings", {
+        method: "PATCH",
+        body: { synology_sync_time: String(fd.get("synology_sync_time") || "03:00") },
+      });
+      toast("Daily Synology sync time updated", "success");
+      renderSettingsView(root);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  // Sync all Synology feeds now
+  root.querySelector("#btn-syno-sync-all")?.addEventListener("click", async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "Syncing…";
+    try {
+      const res = await api("/api/synology/sync", { method: "POST" });
+      if (res.error) toast(res.error, "error");
+      else toast(`Synced ${res.panels?.length ?? 0} Synology panel feed(s)`, "success");
+      renderSettingsView(root);
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "Sync All Feeds Now";
+    }
+  });
+
+  // Disconnect Synology
+  root.querySelector("#btn-syno-logout")?.addEventListener("click", async () => {
+    if (!confirm("Disconnect Synology Photos? Cached family photos will stay on disk until cleared.")) return;
+    await api("/api/synology/logout", { method: "POST" });
+    toast("Disconnected from Synology Photos");
+    renderSettingsView(root);
+  });
 
   root.querySelector("#tz-form").addEventListener("submit", async (e) => {
     e.preventDefault();

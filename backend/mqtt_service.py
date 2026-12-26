@@ -32,6 +32,7 @@ class TransferSession:
     panel_id: str
     panel_name: str
     photo_id: str | None
+    synology_item_id: int | None
     image_name: str
     parts: list[str]
     part_index: int  # 1..8 while sending chunks, 9 while waiting for config ACK
@@ -227,6 +228,7 @@ class MQTTPanelService:
         )
 
         photo_id: str | None = None
+        synology_item_id: int | None = None
         image_name: str
         clear_next_override = False
         packed_bytes: bytes
@@ -244,7 +246,7 @@ class MQTTPanelService:
                 selection = self.queue_engine.select_next(panel, self.db)
                 if selection is None:
                     msg = (
-                        "Synology feed not configured yet"
+                        "Synology feed has no synced photos yet"
                         if panel.get("source_type") == "synology_people"
                         else "No photos in queue yet — add photos in Web UI"
                     )
@@ -256,23 +258,21 @@ class MQTTPanelService:
                         palette_rgb=palette,
                     )
                 else:
-                    photo = selection.photo
-                    photo_id = photo["id"]
-                    image_name = photo["title"] or photo["original_filename"]
+                    photo_id = selection.photo_id
+                    synology_item_id = selection.synology_item_id
+                    image_name = selection.title
                     clear_next_override = selection.clear_next_override
-                    is_portrait = panel["orientation"] in (90, 270)
-                    crop_box = photo["crop_portrait"] if is_portrait else photo["crop_landscape"]
                     params = RenderParams(
                         orientation=panel["orientation"],
-                        fit_mode=panel["fit_mode"],
+                        fit_mode=selection.fit_mode,
                         letterbox_color=panel["letterbox_color"],
-                        rotation_deg=photo["rotation_deg"],
-                        crop_box=crop_box,
+                        rotation_deg=selection.rotation_deg,
+                        crop_box=selection.crop_box,
                         palette_rgb=palette,
                     )
                     _, packed_bytes = self.pipeline.render_for_panel(
-                        photo_id=photo["id"],
-                        original_path=Path(photo["storage_path"]),
+                        photo_id=selection.cache_id,
+                        original_path=selection.storage_path,
                         params=params,
                     )
             parts = split_hex_parts(packed_bytes)
@@ -282,6 +282,7 @@ class MQTTPanelService:
             log_id = self.db.create_transfer_log(
                 panel_id=panel["id"],
                 photo_id=photo_id,
+                synology_item_id=synology_item_id,
                 image_name="error",
                 status="error",
             )
@@ -295,6 +296,7 @@ class MQTTPanelService:
         log_id = self.db.create_transfer_log(
             panel_id=panel["id"],
             photo_id=photo_id,
+            synology_item_id=synology_item_id,
             image_name=image_name,
             status="in_progress",
         )
@@ -303,6 +305,7 @@ class MQTTPanelService:
             panel_id=panel["id"],
             panel_name=panel_name,
             photo_id=photo_id,
+            synology_item_id=synology_item_id,
             image_name=image_name,
             parts=parts,
             part_index=1,
@@ -377,6 +380,10 @@ class MQTTPanelService:
             }
             if done_session.photo_id is not None:
                 update_fields["current_photo_id"] = done_session.photo_id
+                update_fields["current_synology_item_id"] = None
+            elif done_session.synology_item_id is not None:
+                update_fields["current_photo_id"] = None
+                update_fields["current_synology_item_id"] = done_session.synology_item_id
             if done_session.clear_next_override:
                 latest_panel = self.db.get_panel(done_session.panel_id)
                 if latest_panel and latest_panel.get("next_photo_id") == done_session.photo_id:
