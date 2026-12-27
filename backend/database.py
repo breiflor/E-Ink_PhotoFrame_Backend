@@ -299,6 +299,13 @@ class Database:
                     json.dumps({"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0}),
                 ),
             )
+            conn.execute(
+                "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
+                (
+                    "share_target",
+                    json.dumps({"mode": "all_manual", "panel_ids": []}),
+                ),
+            )
 
     # ── Settings ─────────────────────────────────────────────────────────────
 
@@ -354,6 +361,41 @@ class Database:
         }
         self.set_setting("image_adjustments", merged)
         return merged
+
+    def get_share_target_config(self) -> dict[str, Any]:
+        raw = self.get_setting("share_target", {})
+        if not isinstance(raw, dict):
+            raw = {}
+        mode = str(raw.get("mode") or "all_manual")
+        if mode not in ("all_manual", "selected", "library_only"):
+            mode = "all_manual"
+        raw_ids = raw.get("panel_ids") or []
+        panel_ids: list[str] = []
+        if isinstance(raw_ids, list):
+            seen: set[str] = set()
+            for pid in raw_ids:
+                s = str(pid).strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    panel_ids.append(s)
+        return {"mode": mode, "panel_ids": panel_ids}
+
+    def set_share_target_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        mode = str(cfg.get("mode") or "all_manual")
+        if mode not in ("all_manual", "selected", "library_only"):
+            mode = "all_manual"
+        raw_ids = cfg.get("panel_ids") or []
+        panel_ids: list[str] = []
+        if isinstance(raw_ids, list):
+            seen: set[str] = set()
+            for pid in raw_ids:
+                s = str(pid).strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    panel_ids.append(s)
+        normalized = {"mode": mode, "panel_ids": panel_ids if mode == "selected" else []}
+        self.set_setting("share_target", normalized)
+        return normalized
 
     # ── Photos ───────────────────────────────────────────────────────────────
 

@@ -36,10 +36,13 @@ function hexToRgb(hex) {
 
 export async function renderSettingsView(root) {
   root.innerHTML = `<div class="muted">Loading settings…</div>`;
-  const data = await api("/api/settings");
+  const [data, panels] = await Promise.all([api("/api/settings"), api("/api/panels")]);
   const mqtt = data.mqtt || {};
   const syno = data.synology || {};
   const adj = data.image_adjustments || { brightness: 1.0, contrast: 1.0, saturation: 1.0, gamma: 1.0 };
+  const shareCfg = data.share_target || { mode: "all_manual", panel_ids: [] };
+  const activePanels = panels.filter((p) => p.status === "active");
+  const shareSelectedIds = new Set(shareCfg.panel_ids || []);
   const synoConnected = Boolean(syno.connected);
   const synoExpired = syno.status === "expired";
 
@@ -151,6 +154,48 @@ export async function renderSettingsView(root) {
           Listening on wildcard topics <span class="mono">Eink_frame/+/get_image</span>, <span class="mono">Eink_frame/+/ack</span>, and <span class="mono">Eink_frame/+/reset</span>.
         </p>
       </div>
+
+      <form id="share-target-form" class="card stack">
+        <div>
+          <h3 style="margin:0 0 0.25rem;">Android Share Target ("Share With PhotoFrame")</h3>
+          <p class="small muted" style="margin:0;">
+            When you share 1 or more photos to the installed PhotoFrame app from Android Gallery, Camera, or WhatsApp, they upload instantly to this default target.
+          </p>
+        </div>
+
+        <div class="form-grid" style="max-width:420px;">
+          <label class="field">
+            <span>Default Target for Shared Photos</span>
+            <select name="share_mode" id="share-mode-select">
+              <option value="all_manual" ${shareCfg.mode === "all_manual" ? "selected" : ""}>All active manual-queue panels (Default)</option>
+              <option value="selected" ${shareCfg.mode === "selected" ? "selected" : ""}>Specific selected panels</option>
+              <option value="library_only" ${shareCfg.mode === "library_only" ? "selected" : ""}>Photo Library only (no panel queue)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="share-panels-box" class="row ${shareCfg.mode === "selected" ? "" : "hidden"}">
+          ${
+            activePanels.length
+              ? activePanels
+                  .map(
+                    (p) => `
+                  <label class="checkbox-row small">
+                    <input type="checkbox" name="share_panel_id" value="${esc(p.id)}" ${shareSelectedIds.has(p.id) ? "checked" : ""} />
+                    <span>${esc(p.display_name)} <span class="mono muted">(${esc(p.name)})</span></span>
+                  </label>
+                `
+                  )
+                  .join("")
+              : `<span class="small muted">No active panels configured yet.</span>`
+          }
+        </div>
+
+        <div class="row-between">
+          <span class="small muted">Tip: if "PhotoFrame" doesn't show in Android's Share sheet yet, uninstall &amp; reinstall the app in Chrome.</span>
+          <button type="submit" class="btn btn-primary">Save Share Default</button>
+        </div>
+      </form>
 
       <form id="tz-form" class="card stack">
         <h3 style="margin:0;">Schedule Timezone (Quiet Hours &amp; Daily Sync)</h3>
@@ -302,6 +347,32 @@ export async function renderSettingsView(root) {
     await api("/api/synology/logout", { method: "POST" });
     toast("Disconnected from Synology Photos");
     renderSettingsView(root);
+  });
+
+  // Android Share Target settings
+  const shareModeSel = root.querySelector("#share-mode-select");
+  const sharePanelsBox = root.querySelector("#share-panels-box");
+  shareModeSel?.addEventListener("change", () => {
+    sharePanelsBox?.classList.toggle("hidden", shareModeSel.value !== "selected");
+  });
+
+  root.querySelector("#share-target-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mode = shareModeSel.value;
+    const panel_ids =
+      mode === "selected"
+        ? Array.from(root.querySelectorAll('input[name="share_panel_id"]:checked')).map((el) => el.value)
+        : [];
+    try {
+      await api("/api/settings", {
+        method: "PATCH",
+        body: { share_target: { mode, panel_ids } },
+      });
+      toast("Android Share Target default saved", "success");
+      renderSettingsView(root);
+    } catch (err) {
+      toast(err.message, "error");
+    }
   });
 
   root.querySelector("#tz-form").addEventListener("submit", async (e) => {

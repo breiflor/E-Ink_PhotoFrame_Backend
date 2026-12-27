@@ -160,10 +160,21 @@ def test_full_photo_panel_queue_workflow(tmp_path: Path) -> None:
         assert s_res.json()["timezone"] == "Europe/Berlin"
         assert s_res.json()["image_adjustments"]["gamma"] == 1.25
 
-        # Reset global image adjustments
-        s_reset = client.patch("/api/settings", json={"reset_image_adjustments": True})
+        # Reset global image adjustments & update Android Share Target setting
+        s_reset = client.patch(
+            "/api/settings",
+            json={
+                "reset_image_adjustments": True,
+                "share_target": {"mode": "selected", "panel_ids": [panel1_id]},
+            },
+        )
         assert s_reset.status_code == 200
         assert s_reset.json()["image_adjustments"] == {"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0}
+        assert s_reset.json()["share_target"] == {"mode": "selected", "panel_ids": [panel1_id]}
+
+        s_lib = client.patch("/api/settings", json={"share_target": {"mode": "library_only"}})
+        assert s_lib.status_code == 200
+        assert s_lib.json()["share_target"] == {"mode": "library_only", "panel_ids": []}
 
         # Per-photo tone sliders update preview_version & live preview endpoint accepts slider query params
         before_tone_ver = client.get(f"/api/photos/{p1_id}").json()["preview_version"]
@@ -194,6 +205,9 @@ def test_optional_password_auth(tmp_path: Path) -> None:
         # Protected endpoints reject unauthenticated requests
         assert client.get("/api/panels").status_code == 401
         assert client.get("/api/photos").status_code == 401
+        fb_unauth = client.post("/share-target", follow_redirects=False)
+        assert fb_unauth.status_code == 303
+        assert fb_unauth.headers["location"] == "/?share=sw_missing"
 
         # Wrong password fails
         bad = client.post("/api/auth/login", json={"password": "wrong"})
@@ -228,6 +242,7 @@ def test_heic_upload_and_static_assets_and_pending_approve(tmp_path: Path) -> No
             "cropper.js",
             "panels.js",
             "photos.js",
+            "share_target.js",
             "settings.js",
             "favicon.svg",
             "icons/favicon-32.png",
@@ -237,14 +252,34 @@ def test_heic_upload_and_static_assets_and_pending_approve(tmp_path: Path) -> No
         ):
             r = client.get(f"/static/{asset}")
             assert r.status_code == 200, asset
+            assert r.headers.get("cache-control") == "no-cache", asset
 
         assert client.get("/favicon.ico").status_code == 200
         manifest = client.get("/manifest.webmanifest")
         assert manifest.status_code == 200
-        assert manifest.json()["display"] == "standalone"
+        m_json = manifest.json()
+        assert m_json["display"] == "standalone"
+        assert m_json["share_target"]["action"] == "/share-target"
+        assert m_json["share_target"]["method"] == "POST"
+        assert m_json["share_target"]["enctype"] == "multipart/form-data"
+        assert m_json["share_target"]["params"]["files"][0]["name"] == "files"
         sw = client.get("/sw.js")
         assert sw.status_code == 200
         assert sw.headers.get("service-worker-allowed") == "/"
+        fb_empty = client.post("/share-target", follow_redirects=False)
+        assert fb_empty.status_code == 303
+        assert fb_empty.headers["location"] == "/?share=empty"
+
+        # Direct server-side fallback uploads cleanly when auth is disabled (e.g. SW not yet active)
+        p_manual = client.post("/api/panels", json={"name": "share_manual", "display_name": "Manual Frame"}).json()
+        fb_upload = client.post(
+            "/share-target",
+            files=[("files", ("android_share.jpg", _jpeg_bytes((800, 600), (20, 190, 80)), "image/jpeg"))],
+            follow_redirects=False,
+        )
+        assert fb_upload.status_code == 303
+        assert fb_upload.headers["location"].startswith("/?share=done&ids=")
+        assert len(client.get(f"/api/panels/{p_manual['id']}/queue").json()) == 1
 
         # Upload HEIC photo
         up = client.post(
