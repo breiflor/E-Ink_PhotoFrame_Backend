@@ -5,8 +5,8 @@ Self-hosted FastAPI + SQLite backend, Web UI, and MQTT image server for 7-color 
 ## Features
 - **Zero firmware changes required:** Uses the existing MQTT protocol (`Eink_frame/<name>/{get_image,ack,reset,send_image}`, 8×48,000 uppercase hex chunks + part 9 config JSON).
 - **Responsive Web UI (`:8081`):**
-  - Bulk drag-and-drop photo uploads from phone or desktop (JPEG, PNG, WebP, iPhone HEIC with EXIF auto-orientation) with a one-click **"Add to all active panels"** option.
-  - Preserves original photos and provides an interactive **Crop & Rotate Editor** (separate Landscape `800×480` and Portrait `480×800` crop boxes) with **live 7-color E-Ink Floyd-Steinberg dither preview**.
+  - Bulk drag-and-drop photo uploads from phone or desktop (JPEG, PNG, WebP, iPhone HEIC with EXIF auto-orientation) OR browse & pick directly from **Synology Photos** (latest 50 + Load 50 more + searchable people filter) with a one-click **"Add to all active panels"** option.
+  - Preserves original photos and provides an interactive **Crop, Rotate & Tone Editor** (separate Landscape `800×480` and Portrait `480×800` crop boxes + Shadows/Gamma, Brightness, Contrast, Saturation sliders) with **live 7-color E-Ink Floyd-Steinberg dither preview**.
   - Per-panel **Manual Queue** with drag-to-reorder, playback modes (`In Order`, `Shuffle`, `Newest First`), **Show Next**, and **Pin** overrides.
   - Per-panel settings: refresh interval, **Quiet Hours** (server computes overnight sleep duration to save battery), display orientation (`0°/90°/180°/270°`), and fit mode (`Center Crop` vs. `Letterbox`).
   - **Auto-discovery** of newly powered-on MQTT panels (surfaced as *Pending* in the dashboard) plus manual panel creation and live transfer logs.

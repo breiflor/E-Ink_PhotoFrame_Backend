@@ -439,6 +439,214 @@ class SynologySyncService:
         assert refreshed is not None
         return {"photo": refreshed, "created": created_new}
 
+    async def browse_items(
+        self,
+        *,
+        person_ids: list[int] | None = None,
+        match_mode: str = "or",
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Browse newest Shared Space photos (optionally filtered by people), skipping RAW files."""
+        clean_ids = [int(pid) for pid in (person_ids or [])]
+        limit = max(1, min(100, int(limit)))
+        cursor = max(0, int(offset))
+        items: list[dict[str, Any]] = []
+        has_more = False
+
+        for _ in range(5):
+            remaining = limit - len(items)
+            if remaining <= 0:
+                break
+            fetch_limit = min(100, max(remaining, 50))
+            if clean_ids:
+                batch = await self.client.list_filtered_items(
+                    person_ids=clean_ids,
+                    match_mode=match_mode,
+                    offset=cursor,
+                    limit=fetch_limit,
+                )
+            else:
+                batch = await self.client.list_recent_items(offset=cursor, limit=fetch_limit)
+
+            if not batch:
+                has_more = False
+                break
+
+            consumed = 0
+            for raw in batch:
+                consumed += 1
+                if not isinstance(raw, dict) or raw.get("id") is None:
+                    continue
+                item_id = int(raw["id"])
+                filename = str(raw.get("filename") or f"photo_{item_id}.jpg")
+                if is_raw_filename(filename):
+                    continue
+                thumb = (raw.get("additional") or {}).get("thumbnail") or {}
+                eff_w, eff_h, _ = _oriented_dimensions(raw)
+                in_lib = self.db.find_photo_by_external_id("synology", str(item_id)) is not None
+                items.append(
+                    {
+                        "item_id": item_id,
+                        "filename": filename,
+                        "taken_at": int(raw.get("time") or 0),
+                        "width": eff_w,
+                        "height": eff_h,
+                        "thumb_unit_id": int(thumb.get("unit_id") or item_id),
+                        "thumb_cache_key": str(thumb.get("cache_key") or ""),
+                        "in_library": in_lib,
+                    }
+                )
+                if len(items) >= limit:
+                    break
+
+            cursor += consumed
+            if len(items) >= limit:
+                has_more = (consumed < len(batch)) or (len(batch) == fetch_limit)
+                break
+            if len(batch) < fetch_limit:
+                has_more = False
+                break
+
+        return {
+            "items": items,
+            "next_offset": cursor,
+            "has_more": has_more,
+        }
+
+    async def import_browse_items(
+        self,
+        *,
+        items: list[dict[str, Any]],
+        panel_ids: list[str] | None = None,
+        add_to_all: bool = False,
+        preferred_person_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Batch-import selected Synology Photos into the local Library using fast xl thumbnails."""
+        imported_ids: list[str] = []
+        created_count = 0
+        reused_count = 0
+        errors: list[dict[str, Any]] = []
+        palette = self.db.get_palette()
+        global_adj = self.db.get_image_adjustments()
+
+        for entry in items:
+            try:
+                item_id = int(entry["item_id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+
+            filename = str(entry.get("filename") or f"synology_{item_id}.jpg")
+            existing = self.db.find_photo_by_external_id("synology", str(item_id))
+            if existing is not None:
+                imported_ids.append(existing["id"])
+                reused_count += 1
+                continue
+
+            unit_id = int(entry.get("thumb_unit_id") or item_id)
+            cache_key = str(entry.get("thumb_cache_key") or "")
+            try:
+                img_bytes, _ = await self.client.download_thumbnail(
+                    unit_id=unit_id,
+                    cache_key=cache_key,
+                    sizes=("xl", "m", "sm"),
+                    thumb_type="unit",
+                )
+            except SynologySessionExpiredError:
+                raise
+            except SynologyError as exc:
+                errors.append({"item_id": item_id, "filename": filename, "error": str(exc)})
+                continue
+
+            try:
+                width, height, taken_iso = await asyncio.to_thread(inspect_image_bytes, img_bytes)
+            except Exception as exc:
+                errors.append({"item_id": item_id, "filename": filename, "error": f"Invalid image: {exc}"})
+                continue
+
+            if taken_iso is None and entry.get("taken_at"):
+                taken_iso = datetime.fromtimestamp(int(entry["taken_at"]), tz=timezone.utc).isoformat()
+
+            # Pre-populate face-safe initial crops for both landscape & portrait frames (editable later)
+            faces = await self.client.list_faces(item_id)
+            crop_landscape = None
+            crop_portrait = None
+            if faces:
+                dec_land = compute_face_safe_framing(
+                    img_width=width,
+                    img_height=height,
+                    orientation=0,
+                    default_fit_mode="crop",
+                    faces=faces,
+                    preferred_person_ids=preferred_person_ids,
+                )
+                if dec_land.crop_box is not None:
+                    crop_landscape = dec_land.crop_box
+
+                dec_port = compute_face_safe_framing(
+                    img_width=width,
+                    img_height=height,
+                    orientation=90,
+                    default_fit_mode="crop",
+                    faces=faces,
+                    preferred_person_ids=preferred_person_ids,
+                )
+                if dec_port.crop_box is not None:
+                    crop_portrait = dec_port.crop_box
+
+            photo_id = uuid.uuid4().hex
+            dest = self.originals_dir / f"{photo_id}.jpg"
+            dest.write_bytes(img_bytes)
+            title = Path(filename).stem or f"Synology {item_id}"
+
+            created = self.db.create_photo(
+                photo_id=photo_id,
+                source="synology",
+                external_id=str(item_id),
+                title=title,
+                original_filename=filename,
+                storage_path=str(dest),
+                mime_type="image/jpeg",
+                width=width,
+                height=height,
+                taken_at=taken_iso,
+                crop_landscape=crop_landscape,
+                crop_portrait=crop_portrait,
+            )
+            # Pre-warm default landscape preview off the event loop
+            await asyncio.to_thread(
+                self.pipeline.render_for_panel,
+                photo_id=created["id"],
+                original_path=dest,
+                params=RenderParams(
+                    orientation=0,
+                    crop_box=crop_landscape,
+                    palette_rgb=palette,
+                    brightness=global_adj["brightness"],
+                    contrast=global_adj["contrast"],
+                    saturation=global_adj["saturation"],
+                    gamma=global_adj["gamma"],
+                ),
+            )
+            imported_ids.append(created["id"])
+            created_count += 1
+
+        if imported_ids:
+            if add_to_all:
+                self.db.add_photos_to_all_active_panels(imported_ids)
+            elif panel_ids:
+                for pid in panel_ids:
+                    if self.db.get_panel(pid) is not None:
+                        self.db.add_photos_to_panel(pid, imported_ids)
+
+        photos = [self.db.get_photo(pid) for pid in imported_ids]
+        return {
+            "imported": [p for p in photos if p is not None],
+            "created_count": created_count,
+            "reused_count": reused_count,
+            "errors": errors,
+        }
+
     def _prune_unused_cache(self) -> None:
         referenced = self.db.get_all_referenced_synology_cache_paths()
         active_item_ids = {Path(p).stem for p in referenced}

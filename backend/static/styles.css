@@ -574,6 +574,68 @@ th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-
   margin: 0;
 }
 
+/* Synology Photos Picker Modal */
+.picker-filter-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.65rem 0.8rem;
+}
+.picker-scroll-area {
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+}
+.picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.65rem;
+}
+.picker-tile {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.picker-tile:hover { border-color: var(--accent); }
+.picker-tile.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.picker-thumb-wrap {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-alt);
+  overflow: hidden;
+}
+.picker-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.picker-lib-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  font-size: 0.7rem;
+  padding: 0.14rem 0.45rem;
+}
+.picker-tile-meta {
+  padding: 0.45rem 0.55rem;
+}
+.picker-footer {
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
 /* Login & Toasts */
 .login-overlay {
   position: fixed;

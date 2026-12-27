@@ -2,6 +2,7 @@
 
 import { api, esc, formatRelative, formatTime, openModal, toast } from "./api.js";
 import { openCropEditor } from "./cropper.js";
+import { openSynologyPickerModal } from "./synology_picker.js";
 
 const ORIENTATION_LABELS = {
   0: "0° Landscape",
@@ -799,6 +800,7 @@ function renderManualQueueBody(container, panel, reload) {
             ↑ Upload to This Panel
             <input type="file" id="quick-panel-upload" accept="image/*,.heic,.heif" multiple class="hidden" />
           </label>
+          <button type="button" class="btn btn-sm" id="btn-pick-synology-panel">☁ Pick from Synology</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-pick-library">+ Add from Library</button>
         </div>
       </div>
@@ -823,8 +825,11 @@ function renderManualQueueBody(container, panel, reload) {
         panel.queue.length === 0
           ? `
         <div class="card" style="text-align:center; padding:2rem;">
-          <p class="muted" style="margin-top:0;">This panel's queue is empty. Upload photos or pick from your library.</p>
-          <button type="button" class="btn btn-primary" id="btn-pick-library-empty">+ Add Photos</button>
+          <p class="muted" style="margin-top:0;">This panel's queue is empty. Upload photos, pick from Synology Photos, or add from your library.</p>
+          <div class="row" style="justify-content:center;">
+            <button type="button" class="btn" id="btn-pick-synology-empty">☁ Pick from Synology</button>
+            <button type="button" class="btn btn-primary" id="btn-pick-library-empty">+ Add from Library</button>
+          </div>
         </div>`
           : `
         <div class="small muted">Drag rows (or use ↑ / ↓) to reorder the queue.</div>
@@ -903,8 +908,11 @@ function renderManualQueueBody(container, panel, reload) {
   });
 
   const openPicker = () => openLibraryPickerModal(panel, reload);
+  const openSynoPicker = () => openSynologyPickerModal({ targetPanel: panel, onImported: reload });
   container.querySelector("#btn-pick-library")?.addEventListener("click", openPicker);
   container.querySelector("#btn-pick-library-empty")?.addEventListener("click", openPicker);
+  container.querySelector("#btn-pick-synology-panel")?.addEventListener("click", openSynoPicker);
+  container.querySelector("#btn-pick-synology-empty")?.addEventListener("click", openSynoPicker);
 
   container.querySelectorAll("[data-show-next]").forEach((btn) => {
     btn.addEventListener("click", async () => {

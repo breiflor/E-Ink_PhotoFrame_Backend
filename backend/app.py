@@ -179,6 +179,21 @@ class SynologyImportRequest(BaseModel):
     add_to_all: bool = False
 
 
+class SynologyBrowseItemInput(BaseModel):
+    item_id: int
+    filename: str = ""
+    taken_at: int = 0
+    thumb_unit_id: int = 0
+    thumb_cache_key: str = ""
+
+
+class SynologyBrowseImportRequest(BaseModel):
+    items: list[SynologyBrowseItemInput] = Field(min_length=1, max_length=100)
+    panel_ids: list[str] = Field(default_factory=list)
+    add_to_all: bool = False
+    preferred_person_ids: list[int] = Field(default_factory=list)
+
+
 # ── App Factory ──────────────────────────────────────────────────────────────
 
 
@@ -680,6 +695,68 @@ def create_app(
     @app.post("/api/synology/sync", dependencies=[Depends(require_auth)])
     async def synology_sync_all() -> dict[str, Any]:
         return await syno_sync.sync_all_panels()
+
+    @app.get("/api/synology/browse", dependencies=[Depends(require_auth)])
+    async def synology_browse(
+        person_ids: str = Query("", description="Optional comma-separated Synology person IDs"),
+        match_mode: Literal["or", "and"] = Query("or"),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(50, ge=1, le=100),
+    ) -> dict[str, Any]:
+        parsed_ids: list[int] = []
+        if person_ids.strip():
+            for part in person_ids.split(","):
+                part = part.strip()
+                if part:
+                    try:
+                        parsed_ids.append(int(part))
+                    except ValueError:
+                        raise HTTPException(status_code=400, detail=f"Invalid person_id '{part}'")
+        try:
+            return await syno_sync.browse_items(
+                person_ids=parsed_ids,
+                match_mode=match_mode,
+                offset=offset,
+                limit=limit,
+            )
+        except SynologySessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except SynologyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/synology/browse/thumb/{unit_id}", dependencies=[Depends(require_auth)])
+    async def synology_browse_thumb(
+        unit_id: int,
+        cache_key: str = Query(""),
+        size: Literal["sm", "m", "xl"] = Query("m"),
+    ) -> Response:
+        size_order = ("m", "sm") if size == "m" else (("sm", "m") if size == "sm" else ("xl", "m", "sm"))
+        try:
+            data, ct = await syno_client.download_thumbnail(
+                unit_id=unit_id,
+                cache_key=cache_key,
+                sizes=size_order,
+                thumb_type="unit",
+            )
+        except SynologySessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except SynologyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return Response(content=data, media_type=ct, headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/synology/browse/import", dependencies=[Depends(require_auth)])
+    async def synology_browse_import(body: SynologyBrowseImportRequest) -> dict[str, Any]:
+        try:
+            return await syno_sync.import_browse_items(
+                items=[it.model_dump() for it in body.items],
+                panel_ids=body.panel_ids,
+                add_to_all=body.add_to_all,
+                preferred_person_ids=body.preferred_person_ids,
+            )
+        except SynologySessionExpiredError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except SynologyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/panels/{panel_id}/synology/items", dependencies=[Depends(require_auth)])
     def get_panel_synology_items(panel_id: str) -> dict[str, Any]:

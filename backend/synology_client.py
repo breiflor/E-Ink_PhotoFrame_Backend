@@ -467,6 +467,29 @@ class SynologyClient:
             self.store.save(conn)
         return people
 
+    async def list_recent_items(
+        self,
+        *,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Fetch newest photos across the entire Shared Space (no person filter)."""
+        data = await self._api_post(
+            f"{SHARED_API_PREFIX}.Browse.Item",
+            "list",
+            "1",
+            {
+                "offset": max(0, int(offset)),
+                "limit": max(1, min(100, int(limit))),
+                "type": "photo",
+                "sort_by": "takentime",
+                "sort_direction": "desc",
+                "additional": json.dumps(["thumbnail", "person", "resolution", "orientation"]),
+            },
+        )
+        items = data.get("list") or []
+        return items if isinstance(items, list) else []
+
     async def list_filtered_items(
         self,
         *,

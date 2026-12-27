@@ -2,6 +2,7 @@
 
 import { api, esc, openModal, toast } from "./api.js";
 import { openCropEditor } from "./cropper.js";
+import { openSynologyPickerModal } from "./synology_picker.js";
 
 let previewMode = "eink"; // "eink" | "original"
 let filterPanelId = "all";
@@ -36,6 +37,7 @@ export async function renderPhotosView(root) {
         <p class="muted small" style="margin:0.2rem 0 0;">Upload JPEG, PNG, WebP, or iPhone HEIC photos. Originals are preserved for re-cropping.</p>
       </div>
       <div class="row">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-pick-synology-top">☁ Pick from Synology</button>
         <button type="button" class="btn btn-sm ${previewMode === "eink" ? "btn-primary" : ""}" id="toggle-eink">E-Ink Preview</button>
         <button type="button" class="btn btn-sm ${previewMode === "original" ? "btn-primary" : ""}" id="toggle-orig">Originals</button>
       </div>
@@ -130,7 +132,13 @@ export async function renderPhotosView(root) {
     }
   `;
 
-  // Preview mode toggle
+  // Preview mode toggle & Synology picker
+  root.querySelector("#btn-pick-synology-top")?.addEventListener("click", () => {
+    openSynologyPickerModal({
+      activePanels,
+      onImported: () => renderPhotosView(root),
+    });
+  });
   root.querySelector("#toggle-eink").onclick = () => {
     previewMode = "eink";
     renderPhotosView(root);

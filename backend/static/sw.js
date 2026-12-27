@@ -1,7 +1,7 @@
 // Lightweight PWA Service Worker for Android Chrome "Install app" support.
 // Never caches /api/* requests so photo previews, uploads, and auth stay live.
 
-const SHELL_CACHE = "eink-photoframe-shell-v1";
+const SHELL_CACHE = "eink-photoframe-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
@@ -11,6 +11,7 @@ const SHELL_ASSETS = [
   "/static/panels.js",
   "/static/photos.js",
   "/static/cropper.js",
+  "/static/synology_picker.js",
   "/static/settings.js",
   "/static/favicon.svg",
   "/static/icons/icon-192.png",
