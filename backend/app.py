@@ -200,6 +200,16 @@ class SynologyBrowseImportRequest(BaseModel):
     preferred_person_ids: list[int] = Field(default_factory=list)
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """Serve static frontend assets with Cache-Control: no-cache so browsers always revalidate via ETag."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 # ── App Factory ──────────────────────────────────────────────────────────────
 
 
@@ -935,7 +945,7 @@ def create_app(
     # ── Static Frontend SPA ──────────────────────────────────────────────────
 
     if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
         @app.get("/favicon.ico", include_in_schema=False)
         def serve_favicon() -> Response:
@@ -1047,7 +1057,7 @@ def create_app(
         def serve_spa_fallback(full_path: str) -> Response:
             if full_path.startswith("api/"):
                 return JSONResponse({"detail": "Not found"}, status_code=404)
-            return FileResponse(STATIC_DIR / "index.html")
+            return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app
 

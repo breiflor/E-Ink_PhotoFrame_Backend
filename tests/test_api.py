@@ -252,6 +252,7 @@ def test_heic_upload_and_static_assets_and_pending_approve(tmp_path: Path) -> No
         ):
             r = client.get(f"/static/{asset}")
             assert r.status_code == 200, asset
+            assert r.headers.get("cache-control") == "no-cache", asset
 
         assert client.get("/favicon.ico").status_code == 200
         manifest = client.get("/manifest.webmanifest")

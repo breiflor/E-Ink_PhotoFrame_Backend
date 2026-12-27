@@ -1,7 +1,7 @@
 // Lightweight PWA Service Worker for Android Chrome "Install app" + Web Share Target.
 // Never caches /api/* requests so photo previews, uploads, and auth stay live.
 
-const SHELL_CACHE = "eink-photoframe-shell-v4";
+const SHELL_CACHE = "eink-photoframe-shell-v5";
 const SHARE_DB_NAME = "eink-share-db";
 const SHARE_STORE_NAME = "pending_shares";
 
@@ -77,7 +77,21 @@ async function handleShareTargetPost(request) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) =>
+        Promise.all(
+          SHELL_ASSETS.map(async (asset) => {
+            try {
+              const res = await fetch(new Request(asset, { cache: "reload" }));
+              if (res.ok) await cache.put(asset, res);
+            } catch {
+              // Ignore individual asset precache failures while offline
+            }
+          })
+        )
+      )
+      .catch(() => {})
   );
   self.skipWaiting();
 });
@@ -106,16 +120,21 @@ self.addEventListener("fetch", (event) => {
   // Never intercept or cache API endpoints
   if (url.pathname.startsWith("/api/")) return;
 
-  // Network-first with static shell fallback
+  // Network-first with ETag revalidation for shell/static assets, falling back to cache only when offline
+  const isShellAsset = url.pathname === "/" || url.pathname.startsWith("/static/");
+  const networkFetch = url.pathname.startsWith("/static/")
+    ? fetch(new Request(req.url, { cache: "no-cache", credentials: "same-origin" }))
+    : fetch(req);
+
   event.respondWith(
-    fetch(req)
+    networkFetch
       .then((res) => {
-        if (res.ok && (url.pathname === "/" || url.pathname.startsWith("/static/"))) {
+        if (res.ok && isShellAsset) {
           const copy = res.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+          caches.open(SHELL_CACHE).then((cache) => cache.put(url.pathname, copy)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(() => caches.match(req).then((hit) => hit || caches.match(url.pathname)))
   );
 });
