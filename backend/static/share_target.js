@@ -1,6 +1,6 @@
-// Android PWA Web Share Target receiver (#share-receive):
-// Reads shared image File(s) stashed in IndexedDB by sw.js, uploads immediately to
-// the configured default panel queue(s), and renders a confirmation card with Crop & Tone.
+// Android PWA Web Share Target receiver:
+// Handles both SW IndexedDB handoff (/?share=receive or pending stash) and direct
+// server-fallback upload confirmation (/?share=done&ids=...).
 
 import { api, esc, toast } from "./api.js";
 import { openCropEditor } from "./cropper.js";
@@ -38,6 +38,15 @@ async function readPendingShare() {
   });
 }
 
+export async function hasPendingShare() {
+  try {
+    const rec = await readPendingShare();
+    return Boolean(rec?.files?.length);
+  } catch {
+    return false;
+  }
+}
+
 async function clearPendingShare() {
   const db = await openShareDb();
   return new Promise((resolve, reject) => {
@@ -62,7 +71,6 @@ function resolveTargetPanels(shareCfg, panels) {
     const allowed = new Set(shareCfg?.panel_ids || []);
     return active.filter((p) => allowed.has(p.id));
   }
-  // Default: all active manual-queue panels
   return active.filter((p) => p.source_type === "manual");
 }
 
@@ -127,12 +135,38 @@ function renderUploadedConfirmation(root, uploaded, targetPanels, errors) {
 
 export async function renderShareReceiveView(root, queryStr = "") {
   const qs = new URLSearchParams(queryStr);
-  if (qs.get("sw") === "missing") {
+  const shareState = qs.get("share") || "";
+
+  // Direct server-side fallback completed upload -> load uploaded photo cards
+  if (shareState === "done") {
+    const ids = (qs.get("ids") || "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (ids.length > 0) {
+      root.innerHTML = `<div class="muted">Loading uploaded photo(s)…</div>`;
+      try {
+        const [photos, panels, settings] = await Promise.all([
+          Promise.all(ids.map((id) => api(`/api/photos/${encodeURIComponent(id)}`).catch(() => null))),
+          api("/api/panels"),
+          api("/api/settings"),
+        ]);
+        const valid = photos.filter(Boolean);
+        const targetPanels = resolveTargetPanels(settings.share_target, panels);
+        if (valid.length > 0) {
+          toast(`Uploaded ${valid.length} shared photo(s)`, "success");
+          renderUploadedConfirmation(root, valid, targetPanels, []);
+          return;
+        }
+      } catch (err) {
+        if (err.message === "Authentication required") return;
+      }
+    }
+  }
+
+  if (shareState === "sw_missing" || qs.get("sw") === "missing") {
     root.innerHTML = `
       <div class="card stack" style="max-width:520px; margin:1.5rem auto;">
-        <h2 style="margin:0;">Almost Ready for Sharing</h2>
+        <h2 style="margin:0;">App Ready — Share Once More</h2>
         <p class="small muted" style="margin:0;">
-          The PhotoFrame app service worker was just updating. Please go back and tap <strong>Share → PhotoFrame</strong> once more.
+          The PhotoFrame service worker just finished activating. Go back to your photo and tap <strong>Share → PhotoFrame</strong> again.
         </p>
         <div class="row"><a href="#photos" class="btn btn-primary">Go to Photo Library</a></div>
       </div>
@@ -152,7 +186,13 @@ export async function renderShareReceiveView(root, queryStr = "") {
     root.innerHTML = `
       <div class="card stack" style="max-width:520px; margin:1.5rem auto;">
         <h2 style="margin:0;">No Shared Photos Pending</h2>
-        <p class="small muted" style="margin:0;">Share one or more photos from Gallery, Camera, or WhatsApp to upload them straight to your frames.</p>
+        <p class="small muted" style="margin:0;">
+          ${
+            shareState === "empty" || shareState === "error"
+              ? "Android did not attach a supported image file to that share intent."
+              : "Share one or more photos from Gallery, Camera, or WhatsApp to upload them straight to your frames."
+          }
+        </p>
         <div class="row"><a href="#photos" class="btn btn-primary">Open Photo Library</a></div>
       </div>
     `;

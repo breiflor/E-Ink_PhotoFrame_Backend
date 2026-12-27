@@ -1,7 +1,7 @@
 // Lightweight PWA Service Worker for Android Chrome "Install app" + Web Share Target.
 // Never caches /api/* requests so photo previews, uploads, and auth stay live.
 
-const SHELL_CACHE = "eink-photoframe-shell-v3";
+const SHELL_CACHE = "eink-photoframe-shell-v4";
 const SHARE_DB_NAME = "eink-share-db";
 const SHARE_STORE_NAME = "pending_shares";
 
@@ -58,15 +58,20 @@ async function stashSharedFiles(files) {
 async function handleShareTargetPost(request) {
   try {
     const formData = await request.formData();
-    const entries = formData.getAll("files");
-    const validFiles = entries.filter((f) => f && typeof f === "object" && f.size > 0);
+    // Collect any shared File/Blob entries (primarily under "files", plus any fallback key)
+    const validFiles = [];
+    for (const val of formData.values()) {
+      if (val && typeof val === "object" && typeof val.size === "number" && val.size > 0 && typeof val.arrayBuffer === "function") {
+        validFiles.push(val);
+      }
+    }
     if (validFiles.length > 0) {
       await stashSharedFiles(validFiles);
-      return Response.redirect("/#share-receive", 303);
+      return Response.redirect(new URL("/?share=receive", self.location.origin).href, 303);
     }
-    return Response.redirect("/#share-receive?empty=1", 303);
+    return Response.redirect(new URL("/?share=empty", self.location.origin).href, 303);
   } catch {
-    return Response.redirect("/#share-receive?error=1", 303);
+    return Response.redirect(new URL("/?share=error", self.location.origin).href, 303);
   }
 }
 
@@ -91,7 +96,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Handle Android PWA Web Share Target POST -> stash in IndexedDB -> redirect GET
+  // Handle Android PWA Web Share Target POST -> stash in IndexedDB -> redirect GET with query param
   if (req.method === "POST" && url.pathname === "/share-target") {
     event.respondWith(handleShareTargetPost(req));
     return;

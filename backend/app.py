@@ -961,9 +961,83 @@ def create_app(
             )
 
         @app.post("/share-target", include_in_schema=False)
-        def share_target_fallback() -> RedirectResponse:
-            # Normally intercepted by /sw.js; fallback redirect if SW was not active yet
-            return RedirectResponse(url="/#share-receive?sw=missing", status_code=303)
+        async def share_target_fallback(
+            request: Request,
+            files: list[UploadFile] = File(default=[]),
+        ) -> RedirectResponse:
+            """Direct server-side fallback if Android Chrome hits /share-target before /sw.js activates."""
+            if not auth.is_authenticated(request):
+                return RedirectResponse(url="/?share=sw_missing", status_code=303)
+            if not files:
+                return RedirectResponse(url="/?share=empty", status_code=303)
+
+            loop = asyncio.get_running_loop()
+            created_ids: list[str] = []
+            palette = db.get_palette()
+            global_adj = db.get_image_adjustments()
+            for upload in files:
+                orig_name = Path(upload.filename or "shared_photo.jpg").name
+                ext = Path(orig_name).suffix.lower() or ".jpg"
+                if ext not in SUPPORTED_EXTENSIONS:
+                    continue
+                raw_bytes = await upload.read()
+                if not raw_bytes:
+                    continue
+                try:
+                    width, height, taken_at = await loop.run_in_executor(
+                        executor, inspect_image_bytes, raw_bytes
+                    )
+                except Exception:
+                    continue
+                photo_id = uuid.uuid4().hex
+                dest = cfg.originals_dir / f"{photo_id}{ext}"
+                dest.write_bytes(raw_bytes)
+                mime_type = upload.content_type or mimetypes.guess_type(orig_name)[0] or "image/jpeg"
+                title = Path(orig_name).stem or photo_id[:8]
+                photo = db.create_photo(
+                    photo_id=photo_id,
+                    title=title,
+                    original_filename=orig_name,
+                    storage_path=str(dest),
+                    mime_type=mime_type,
+                    width=width,
+                    height=height,
+                    taken_at=taken_at,
+                )
+                await loop.run_in_executor(
+                    executor,
+                    lambda p=photo, pal=palette, adj=global_adj: pipeline.render_for_panel(
+                        photo_id=p["id"],
+                        original_path=Path(p["storage_path"]),
+                        params=RenderParams(
+                            orientation=0,
+                            palette_rgb=pal,
+                            brightness=adj["brightness"],
+                            contrast=adj["contrast"],
+                            saturation=adj["saturation"],
+                            gamma=adj["gamma"],
+                        ),
+                    ),
+                )
+                created_ids.append(photo["id"])
+
+            if not created_ids:
+                return RedirectResponse(url="/?share=empty", status_code=303)
+
+            share_cfg = db.get_share_target_config()
+            active_panels = [p for p in db.list_panels() if p["status"] == "active"]
+            mode = share_cfg.get("mode", "all_manual")
+            if mode == "all_manual":
+                targets = [p["id"] for p in active_panels if p["source_type"] == "manual"]
+            elif mode == "selected":
+                allowed = set(share_cfg.get("panel_ids") or [])
+                targets = [p["id"] for p in active_panels if p["id"] in allowed]
+            else:
+                targets = []
+            for pid in targets:
+                db.add_photos_to_panel(pid, created_ids)
+
+            return RedirectResponse(url=f"/?share=done&ids={','.join(created_ids)}", status_code=303)
 
         @app.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:

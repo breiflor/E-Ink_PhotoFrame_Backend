@@ -4,7 +4,7 @@ import { api, setUnauthorizedHandler, toast } from "./api.js";
 import { renderPanelDetailView, renderPanelsView } from "./panels.js";
 import { renderPhotosView } from "./photos.js";
 import { renderSettingsView } from "./settings.js";
-import { renderShareReceiveView } from "./share_target.js";
+import { hasPendingShare, renderShareReceiveView } from "./share_target.js";
 
 const root = document.getElementById("app-root");
 const loginOverlay = document.getElementById("login-overlay");
@@ -53,12 +53,24 @@ async function route() {
     showLogin();
     return;
   }
+  // 1. Query-param share handoff (/?share=receive, /?share=done&ids=..., /?share=sw_missing)
+  const searchParams = new URLSearchParams(window.location.search);
+  const shareParam = searchParams.get("share");
+  if (shareParam) {
+    const queryStr = window.location.search.replace(/^\?/, "");
+    // Clean URL query params so reload doesn't re-trigger
+    window.history.replaceState(null, "", "/#share-receive");
+    updateNavActive("photos");
+    await renderShareReceiveView(root, queryStr);
+    return;
+  }
+
   const rawHash = (window.location.hash || "#panels").replace(/^#\/?/, "");
   const [hashPath, hashQuery = ""] = rawHash.split("?");
   const [section, param] = hashPath.split("/");
 
   try {
-    if (section === "share-receive") {
+    if (section === "share-receive" || (await hasPendingShare())) {
       updateNavActive("photos");
       await renderShareReceiveView(root, hashQuery);
     } else if (section === "panel" && param) {
@@ -129,6 +141,9 @@ bootstrap();
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("/sw.js")
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   });
 }
