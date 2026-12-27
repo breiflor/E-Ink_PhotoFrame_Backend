@@ -1,7 +1,10 @@
-// Lightweight PWA Service Worker for Android Chrome "Install app" support.
+// Lightweight PWA Service Worker for Android Chrome "Install app" + Web Share Target.
 // Never caches /api/* requests so photo previews, uploads, and auth stay live.
 
-const SHELL_CACHE = "eink-photoframe-shell-v2";
+const SHELL_CACHE = "eink-photoframe-shell-v3";
+const SHARE_DB_NAME = "eink-share-db";
+const SHARE_STORE_NAME = "pending_shares";
+
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
@@ -12,10 +15,60 @@ const SHELL_ASSETS = [
   "/static/photos.js",
   "/static/cropper.js",
   "/static/synology_picker.js",
+  "/static/share_target.js",
   "/static/settings.js",
   "/static/favicon.svg",
   "/static/icons/icon-192.png",
 ];
+
+function openShareDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SHARE_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SHARE_STORE_NAME)) {
+        db.createObjectStore(SHARE_STORE_NAME, { keyPath: "id" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function stashSharedFiles(files) {
+  const db = await openShareDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SHARE_STORE_NAME, "readwrite");
+    tx.objectStore(SHARE_STORE_NAME).put({
+      id: "latest",
+      createdAt: Date.now(),
+      files,
+    });
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+async function handleShareTargetPost(request) {
+  try {
+    const formData = await request.formData();
+    const entries = formData.getAll("files");
+    const validFiles = entries.filter((f) => f && typeof f === "object" && f.size > 0);
+    if (validFiles.length > 0) {
+      await stashSharedFiles(validFiles);
+      return Response.redirect("/#share-receive", 303);
+    }
+    return Response.redirect("/#share-receive?empty=1", 303);
+  } catch {
+    return Response.redirect("/#share-receive?error=1", 303);
+  }
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -35,9 +88,16 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // Handle Android PWA Web Share Target POST -> stash in IndexedDB -> redirect GET
+  if (req.method === "POST" && url.pathname === "/share-target") {
+    event.respondWith(handleShareTargetPost(req));
+    return;
+  }
+
+  if (req.method !== "GET") return;
   // Never intercept or cache API endpoints
   if (url.pathname.startsWith("/api/")) return;
 

@@ -15,7 +15,7 @@ from typing import Any, Literal
 from zoneinfo import available_timezones
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -150,6 +150,11 @@ class ImageAdjustmentsModel(BaseModel):
     gamma: float = Field(default=1.0, ge=0.4, le=2.5)
 
 
+class ShareTargetSettingsModel(BaseModel):
+    mode: Literal["all_manual", "selected", "library_only"] = "all_manual"
+    panel_ids: list[str] = Field(default_factory=list)
+
+
 class SettingsUpdateRequest(BaseModel):
     timezone: str | None = None
     palette_rgb: dict[str, list[int]] | None = None
@@ -157,6 +162,7 @@ class SettingsUpdateRequest(BaseModel):
     synology_sync_time: str | None = None
     image_adjustments: ImageAdjustmentsModel | None = None
     reset_image_adjustments: bool = False
+    share_target: ShareTargetSettingsModel | None = None
 
     @field_validator("synology_sync_time")
     @classmethod
@@ -895,6 +901,7 @@ def create_app(
             "palette_rgb": db.get_palette(),
             "default_palette_rgb": DEFAULT_PALETTE_RGB,
             "image_adjustments": db.get_image_adjustments(),
+            "share_target": db.get_share_target_config(),
             "mqtt": mqtt_service.status(),
             "synology": _synology_status_payload(),
         }
@@ -909,6 +916,8 @@ def create_app(
             db.set_timezone(tz_clean)
         if body.synology_sync_time is not None:
             db.set_setting("synology_sync_time", body.synology_sync_time)
+        if body.share_target is not None:
+            db.set_share_target_config(body.share_target.model_dump())
         if body.reset_image_adjustments:
             db.set_image_adjustments({"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0})
             pipeline.invalidate_all()
@@ -950,6 +959,11 @@ def create_app(
                 media_type="application/javascript",
                 headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
             )
+
+        @app.post("/share-target", include_in_schema=False)
+        def share_target_fallback() -> RedirectResponse:
+            # Normally intercepted by /sw.js; fallback redirect if SW was not active yet
+            return RedirectResponse(url="/#share-receive?sw=missing", status_code=303)
 
         @app.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:

@@ -4,6 +4,7 @@ import { api, setUnauthorizedHandler, toast } from "./api.js";
 import { renderPanelDetailView, renderPanelsView } from "./panels.js";
 import { renderPhotosView } from "./photos.js";
 import { renderSettingsView } from "./settings.js";
+import { renderShareReceiveView } from "./share_target.js";
 
 const root = document.getElementById("app-root");
 const loginOverlay = document.getElementById("login-overlay");
@@ -52,11 +53,15 @@ async function route() {
     showLogin();
     return;
   }
-  const hash = (window.location.hash || "#panels").replace(/^#\/?/, "");
-  const [section, param] = hash.split("/");
+  const rawHash = (window.location.hash || "#panels").replace(/^#\/?/, "");
+  const [hashPath, hashQuery = ""] = rawHash.split("?");
+  const [section, param] = hashPath.split("/");
 
   try {
-    if (section === "panel" && param) {
+    if (section === "share-receive") {
+      updateNavActive("photos");
+      await renderShareReceiveView(root, hashQuery);
+    } else if (section === "panel" && param) {
       updateNavActive("panels");
       await renderPanelDetailView(root, decodeURIComponent(param));
     } else if (section === "photos") {

@@ -49,6 +49,8 @@ Chrome on Android requires **trusted HTTPS** to show the standalone **"Install a
 2. Set **Source** to `HTTPS`, hostname `bsave.synology.me` (or a subdomain), and port e.g. `8443`; set **Destination** to `HTTP`, hostname `localhost`, port `8081`.
 3. Open `https://bsave.synology.me:8443` in Chrome on Android and tap **⋮ → Install app**. *(Tip: if exposing via HTTPS, set `ADMIN_PASSWORD` in `docker-compose.yml`.)*
 
+Once installed, **PhotoFrame** also appears in Android's native **Share** sheet (**Web Share Target**): select one or more photos in Gallery, Camera, or WhatsApp → **Share → PhotoFrame** to upload them immediately to your default panel queue (configurable under **Settings → Android Share Target**). *(If you already installed the app earlier, uninstall & re-install it in Chrome to pick up the updated Share Target manifest immediately.)*
+
 ## Running Tests Locally
 ```sh
 pip install -r requirements.txt pytest httpx
