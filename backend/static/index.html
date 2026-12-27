@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E-Ink PhotoFrame Studio</title>
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="PhotoFrame" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#panels" class="brand" id="brand-link">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>E-Ink PhotoFrame</span>
+      </a>
+      <nav class="nav" aria-label="Main navigation">
+        <a href="#panels" data-route="panels" class="nav-link">Panels</a>
+        <a href="#photos" data-route="photos" class="nav-link">Photos</a>
+        <a href="#settings" data-route="settings" class="nav-link">Settings</a>
+      </nav>
+      <div class="topbar-right">
+        <span id="mqtt-pill" class="pill pill-muted" title="MQTT Broker Status">MQTT: …</span>
+        <button id="logout-btn" class="btn btn-ghost btn-sm hidden" type="button">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app-root" class="container" aria-live="polite"></main>
+
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+  <div id="toast-root" class="toast-stack" aria-live="assertive"></div>
+
+  <div id="login-overlay" class="login-overlay hidden">
+    <form id="login-form" class="card login-card">
+      <h1>E-Ink PhotoFrame</h1>
+      <p class="muted">Enter your admin password to manage panels and photos.</p>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="login-password" autocomplete="current-password" required />
+      </label>
+      <p id="login-error" class="error-text hidden"></p>
+      <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+    </form>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -1,24 +1,25 @@
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1 \
+    DATA_DIR=/app/data \
+    CONFIG_DIR=/app/config \
+    LEGACY_PANEL_DIR=/app/eink_panel_storage \
+    PORT=8081
 
-# Minimal runtime dependency required by opencv-python-headless
+# Minimal runtime libs for Pillow / pillow-heif
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libglib2.0-0 && \
+    apt-get install -y --no-install-recommends libheif1 libde265-0 libjpeg62-turbo libwebp7 && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY backend ./backend
 
-# Runtime directories (mount host volumes here for persistence and configuration):
-#   /app/config             - JSON configs and mqtt_config1.cfg
-#   /app/storage            - Processed PNG and CSV image files
-#   /app/eink_panel_storage - Per-panel state JSON files
-#   /app/sync_folder        - Source photos synced by ImageHandler
-RUN mkdir -p storage eink_panel_storage sync_folder
+RUN mkdir -p /app/data /app/config /app/eink_panel_storage
 
-CMD ["python3", "Configurator.py"]
+EXPOSE 8081
+
+CMD ["python3", "-m", "backend.main"]

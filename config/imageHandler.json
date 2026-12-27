@@ -1,6 +1,0 @@
-{
-  "debug": true,
-  "imageProcessing.json": "config/imageProcessing.json",
-  "path": "./storage",
-  "sync_folder" : "./sync_folder"
-}

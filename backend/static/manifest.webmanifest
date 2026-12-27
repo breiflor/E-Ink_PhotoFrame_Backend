@@ -1,0 +1,25 @@
+{
+  "name": "E-Ink PhotoFrame Studio",
+  "short_name": "PhotoFrame",
+  "description": "Manage E-Ink photo frames, upload & crop photos, and sync Synology Photos family feeds.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f131a",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

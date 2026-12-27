@@ -1,11 +1,14 @@
 .git
 .github
+.venv
+venv
 tests
 __pycache__
 **/__pycache__
 *.pyc
 **/*.pyc
 .pytest_cache
+data
 storage
 eink_panel_storage
 sync_folder
@@ -13,4 +16,3 @@ sync_folder
 run_tests.sh
 docker-compose.yml
 mosquitto
-

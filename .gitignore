@@ -138,6 +138,7 @@ venv.bak/
 
 # mkdocs documentation
 /site
+/data
 /storage
 /eink_panel_storage
 /sync_folder
